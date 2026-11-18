@@ -6,12 +6,14 @@ Downloads the Démos price list as CSV and puts it into the `kalkulace` workbook
 
 | Path | What it is |
 |---|---|
+| `app.py` | Desktop app (Mac and Windows) for downloading and creating workbooks |
 | `download_categories.py` | Downloads Démos categories 2, 3 and 4 into one combined CSV |
 | `update_workbook.py` | Copies the empty template and fills its `produkty` tab from that CSV |
 | `excel/Example Search Enabled.xlsm` | **Empty template**: the product-search workbook with macros and formulas but no products |
 | `make_empty_template.py` | Rebuilds the empty template from a workbook that contains products |
 | `vba/` | The workbook's macros as text, for reading and reviewing changes |
 | `export_vba.py` | Re-exports `vba/` from the template after macros change in Excel |
+| `build_app.py`, `.github/workflows/build-app.yml` | Package the app as a Mac `.app` and Windows `.exe` |
 | `DEMOS_EXPORT_CONTEXT.md` | Notes on how the Démos website's export works |
 
 Downloaded CSVs (`Demos_recursive_*/`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
@@ -25,6 +27,7 @@ python3 -m venv venv
 source venv/bin/activate              # Windows: venv\Scripts\activate
 python -m pip install -r requirements.txt -r requirements-dev.txt
 python -m unittest discover -s .      # offline checks, no account needed
+python app.py                         # the desktop app
 ```
 
 Put your Démos login in a file named `.env` in this folder. It is ignored by git, and the script never prints it:
@@ -33,6 +36,40 @@ Put your Démos login in a file named `.env` in this folder. It is ignored by gi
 DEMOS_USERNAME=your-username
 DEMOS_PASSWORD=your-password
 ```
+
+## Desktop app
+
+```sh
+python app.py          # add --dev for developer mode
+```
+
+The window has three steps:
+
+1. **Price list from Démos**: when the latest download ran and how many rows it has, with a warning if categories failed. **Download new price list** runs `download_categories.py`; **Stop download** stops after the current category and keeps what was downloaded. The first download asks for the Démos login and saves it to `.env`; change it under Account → Change Démos login.
+2. **Excel template**: which template is used and whether it is usable (empty, macros included).
+3. **Workbook with products**: **Create workbook** fills a copy of the template from the latest download and offers to open it in Excel. Recent workbooks are listed below.
+
+**Developer mode** (View → Developer mode, or `--dev`) adds the details log and:
+
+- a table of every download run; select one to build from it instead of the latest
+- download options: timeout, alternative units, reuse a run's category map (skips reading the category tree)
+- choosing any template or CSV file, opening a run's `report.json`
+- **Make empty template…**, **Export VBA to vba/** and **Run tests**
+
+Run from the repo, the app keeps downloads and workbooks in the repo folder, as the scripts do. The packaged app keeps them in `Documents/Urban Uhlir`, together with its `.env`.
+
+On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
+
+### Packaged app
+
+The **Build app** GitHub Action builds the app for both systems on every pull request, and on request: **Actions** tab → **Build app** → **Run workflow**. When it finishes, download `Demos-Katalog-mac` or `Demos-Katalog-windows` from the run's **Artifacts** section. Pushing a tag such as `v1.0` also attaches both zips to a GitHub release.
+
+To build locally instead: `python build_app.py` (output in `dist/`). It only builds for the system you run it on.
+
+The app is not code-signed, so the first launch needs one extra step:
+
+- **Mac:** right-click the app → **Open** → **Open**. macOS may also ask once to allow access to the Documents folder.
+- **Windows:** unzip, open the `Demos Katalog` folder and run `Demos Katalog.exe`. If SmartScreen appears, click **More info** → **Run anyway**.
 
 ## Typical update
 

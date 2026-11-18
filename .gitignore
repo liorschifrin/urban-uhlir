@@ -11,3 +11,8 @@ output/
 
 # Excel lock files while a workbook is open.
 ~$*
+
+# PyInstaller output (python build_app.py).
+build/
+dist/
+*.spec

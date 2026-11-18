@@ -1,0 +1,85 @@
+"""Offline checks for the desktop app's data helpers (no window is opened)."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    import app
+except ImportError as error:  # Python without Tk, e.g. Homebrew without python-tk.
+    app = None
+    REASON = str(error)
+
+import download_categories
+
+
+def make_run(root, stamp, rows=10, failures=(), interrupted=False, reparsed=False):
+    folder = root / f'Demos_recursive_{stamp}'
+    folder.mkdir()
+    (folder / 'combined.csv').write_text('Category\n', encoding='utf-8')
+    report = {'successful_downloads': [{}, {}], 'unresolved_failures': list(failures),
+              'interrupted': interrupted, 'combined_rows': rows}
+    (folder / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+    if reparsed:
+        (folder / 'combined_reparsed.csv').write_text('Category\n', encoding='utf-8')
+        (folder / 'reparse_report.json').write_text(json.dumps({'combined_rows': rows * 2}), encoding='utf-8')
+    return folder
+
+
+@unittest.skipIf(app is None, 'tkinter is not available')
+class AppHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+
+    def test_runs_are_newest_first_with_problems(self):
+        make_run(self.root, '20261001T100000000000Z')
+        make_run(self.root, '20261020T100000000000Z', failures=[{}], interrupted=True)
+        (self.root / 'Demos_recursive_broken').mkdir()  # No report: ignored.
+        runs = app.find_runs(self.root)
+        self.assertEqual([r.when.day for r in runs], [20, 1])
+        self.assertEqual(runs[0].problems, ['the download was stopped before finishing',
+                                            '1 category could not be downloaded'])
+        self.assertEqual(runs[1].problems, [])
+        self.assertEqual(runs[1].downloaded, 2)
+
+    def test_reparsed_csv_is_preferred(self):
+        make_run(self.root, '20261001T100000000000Z', rows=5, reparsed=True)
+        run = app.find_runs(self.root)[0]
+        self.assertEqual((run.csv.name, run.rows), ('combined_reparsed.csv', 10))
+
+    def test_template_status(self):
+        ok, text = app.template_status(app.DEFAULT_TEMPLATE)
+        self.assertTrue(ok, text)
+        self.assertFalse(app.template_status(self.root / 'missing.xlsm')[0])
+
+    def test_login_is_saved_to_env_file(self):
+        with patch.object(app, 'ENV_FILE', self.root / 'sub' / '.env'), \
+             patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(app.read_login(), ('', ''))
+            app.save_login('user', 'p@ss "word"')
+            self.assertEqual(app.read_login(), ('user', 'p@ss "word"'))
+
+
+class CancelTests(unittest.TestCase):
+    def test_cancel_stops_before_next_category_and_saves_report(self):
+        cancel = threading.Event()
+        tree = {1: {'name': 'A', 'childIds': [], 'parentId': None},
+                2: {'name': 'B', 'childIds': [], 'parentId': None}}
+
+        def fake_export(session, category_id, path, timeout, alternative):
+            path.write_text('Code;Name\n1;X\n', encoding='utf-8')
+            cancel.set()  # User presses Stop while category 1 downloads.
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(download_categories, 'START_CATEGORIES', [(1, 'One'), (2, 'Two')]), \
+             patch.object(download_categories, 'export', fake_export):
+            report = download_categories.download_tree(None, tree, Path(folder), 1, cancel=cancel)
+            self.assertTrue(report['interrupted'])
+            self.assertEqual([s['category_id'] for s in report['successful_downloads']], [1])
+            self.assertTrue((Path(folder) / 'report.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

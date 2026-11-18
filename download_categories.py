@@ -367,11 +367,12 @@ def combine_downloads(successes, destination):
     return count
 
 
-def download_tree(session, tree, folder, timeout, alternative=False):
+def download_tree(session, tree, folder, timeout, alternative=False, cancel=None):
     """Try roots sequentially, recursively splitting server-failed categories.
 
     All successful original CSVs remain in downloads/. Attempts are logged as they
-    finish. A final report and combined CSV are produced even after Ctrl+C.
+    finish. A final report and combined CSV are produced even after Ctrl+C, or
+    after `cancel` (a threading.Event) is set; that takes effect between categories.
     """
     downloads = folder / 'downloads'
     downloads.mkdir()
@@ -386,6 +387,8 @@ def download_tree(session, tree, folder, timeout, alternative=False):
         nonlocal expected_headers, stopped
         if stopped or category_id in visited:
             return
+        if cancel is not None and cancel.is_set():
+            raise KeyboardInterrupt
         visited.add(category_id)
         node = tree[category_id]
         path = downloads / f'category_{category_id}.csv'
@@ -458,11 +461,50 @@ def download_tree(session, tree, folder, timeout, alternative=False):
     return report
 
 
+def run(username, password, timeout=TIMEOUT, alternative=False, category_map=None,
+        output_root='.', cancel=None):
+    """Sign in, read the hierarchy, download everything into a new run folder.
+
+    Returns (folder, report). Used by main() and by the desktop app.
+    """
+    if requests is None or BeautifulSoup is None:
+        raise RuntimeError(f'Missing requirements. Run:\n  "{sys.executable}" -m pip install "requests>=2.32,<3" "beautifulsoup4>=4.12,<5"')
+    if not username or not password:
+        raise RuntimeError('Set DEMOS_USERNAME and DEMOS_PASSWORD first (see README.md).')
+    if not START_CATEGORIES or len({i for i, _ in START_CATEGORIES}) != len(START_CATEGORIES):
+        raise RuntimeError('START_CATEGORIES must contain unique category IDs.')
+
+    # Read fresh parent links after login, or explicitly use a supplied saved map.
+    with requests.Session() as session:
+        session.headers['User-Agent'] = 'DemosRecursiveExporter/1.0'
+        print('Signing in...', flush=True)
+        login(session, username, password, timeout)
+        if category_map:
+            tree = validate_tree(json.loads(Path(category_map).read_text(encoding='utf-8-sig')))
+        else:
+            response, _, logged_in = configurator(session, timeout)
+            if not logged_in:
+                raise RuntimeError('Login expired while reading categories.')
+            tree = discover_categories(response.text)
+
+        # A new run folder keeps all category files, the hierarchy snapshot and reports.
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        folder = (Path(output_root) / OUTPUT_FOLDER.format(timestamp=stamp)).resolve()
+        folder.mkdir(parents=True, exist_ok=False)
+        (folder / 'category_map.json').write_text(json.dumps(list(tree.values()), ensure_ascii=False, indent=2), encoding='utf-8')
+        print(f'Saving this run to {folder}', flush=True)
+        report = download_tree(session, tree, folder, timeout, alternative, cancel)
+        print(f'Finished: {len(report["successful_downloads"])} CSVs, {report["combined_rows"]:,} combined rows. See report.json.')
+        if report['fallback_branches']:
+            print('Coverage warning: subcategories may omit parent-only products. See fallback_branches in report.json.')
+        if not report['successful_downloads']:
+            print('No usable CSVs downloaded; no combined CSV was created.')
+        return folder, report
+
+
 def main():
-
-    load_dotenv()
-
     """Check setup, discover the hierarchy, and run the separate CSV downloader."""
+    load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--timeout', type=float, default=TIMEOUT, help='Network inactivity timeout in seconds')
     parser.add_argument('--alternative-units', action='store_true')
@@ -471,42 +513,9 @@ def main():
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('--timeout must be positive.')
-
-    # Credentials stay in environment variables.
-    if requests is None or BeautifulSoup is None:
-        raise RuntimeError(f'Missing requirements. Run:\n  "{sys.executable}" -m pip install "requests>=2.32,<3" "beautifulsoup4>=4.12,<5"')
-    username, password = os.environ.get('DEMOS_USERNAME'), os.environ.get('DEMOS_PASSWORD')
-    if not username or not password:
-        raise RuntimeError('Set DEMOS_USERNAME and DEMOS_PASSWORD in your shell first.')
-    if not START_CATEGORIES or len({i for i, _ in START_CATEGORIES}) != len(START_CATEGORIES):
-        raise RuntimeError('START_CATEGORIES must contain unique category IDs.')
-
-    # Read fresh parent links after login, or explicitly use a supplied saved map.
-    with requests.Session() as session:
-        session.headers['User-Agent'] = 'DemosRecursiveExporter/1.0'
-        print('Signing in...', flush=True)
-        login(session, username, password, args.timeout)
-        if args.category_map:
-            tree = validate_tree(json.loads(args.category_map.read_text(encoding='utf-8-sig')))
-        else:
-            response, _, logged_in = configurator(session, args.timeout)
-            if not logged_in:
-                raise RuntimeError('Login expired while reading categories.')
-            tree = discover_categories(response.text)
-
-        # A new run folder keeps all category files, the hierarchy snapshot and reports.
-        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        folder = Path(OUTPUT_FOLDER.format(timestamp=stamp)).resolve()
-        folder.mkdir(parents=True, exist_ok=False)
-        (folder / 'category_map.json').write_text(json.dumps(list(tree.values()), ensure_ascii=False, indent=2), encoding='utf-8')
-        print(f'Saving this run to {folder}', flush=True)
-        report = download_tree(session, tree, folder, args.timeout, args.alternative_units)
-        print(f'Finished: {len(report["successful_downloads"])} CSVs, {report["combined_rows"]:,} combined rows. See report.json.')
-        if report['fallback_branches']:
-            print('Coverage warning: subcategories may omit parent-only products. See fallback_branches in report.json.')
-        if not report['successful_downloads']:
-            print('No usable CSVs downloaded; no combined CSV was created.')
-        return 2 if (report['failed_attempts'] or report['interrupted']) else 0
+    _, report = run(os.environ.get('DEMOS_USERNAME'), os.environ.get('DEMOS_PASSWORD'),
+                    args.timeout, args.alternative_units, args.category_map)
+    return 2 if (report['failed_attempts'] or report['interrupted']) else 0
 
 
 if __name__ == '__main__':
