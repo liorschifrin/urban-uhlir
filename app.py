@@ -268,6 +268,7 @@ class App(ttk.Frame):
         self.messages = queue.Queue()
         self.busy = False
         self.started_at = None
+        self.task = None            # Identifies the running task; results of an abandoned one are ignored.
         self.cancel = threading.Event()
         self.template = DEFAULT_TEMPLATE
         self.source_csv = None      # dev mode: a CSV picked by hand instead of a run
@@ -278,6 +279,7 @@ class App(ttk.Frame):
         self.alternative_units = tk.BooleanVar(value=False)
         self.timeout = tk.StringVar(value=str(download_categories.TIMEOUT))
         self.reuse_map = tk.BooleanVar(value=False)
+        self.retry_too_big = tk.BooleanVar(value=False)
 
         root.title(APP_NAME)
         root.minsize(720, 0)
@@ -412,6 +414,11 @@ class App(ttk.Frame):
         tip(ttk.Checkbutton(options, text="Reuse selected run's category map", variable=self.reuse_map),
             'Skip reading the category tree from the website and use the one saved with the '
             'selected download run. Faster, but may be out of date.').pack(side='left', padx=(12, 0))
+        tip(ttk.Checkbutton(options, text='Retry too-big categories', variable=self.retry_too_big),
+            f'Normally categories the server refused in {download_categories.TOO_BIG_AFTER_FAILURES} '
+            f'runs in a row are skipped for {download_categories.TOO_BIG_RETRY_DAYS} days and their '
+            'subcategories downloaded instead (see known_too_big.json). Tick to try them again now.'
+            ).pack(side='left', padx=(12, 0))
         tools = ttk.Frame(frame)
         tools.grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 0))
         for text, command, explanation in (
@@ -586,6 +593,7 @@ class App(ttk.Frame):
         if self.busy:
             return
         self.busy = kind
+        self.task = task = object()
         self.started_at = datetime.now().timestamp()
         self.status.config(text=label + '…')
         self.set_progress(0 if kind in ('download', 'build') else None)
@@ -594,10 +602,10 @@ class App(ttk.Frame):
 
         def worker():
             try:
-                self.messages.put(('done', (done, work(), None)))
+                self.messages.put(('done', (task, done, work(), None)))
             except BaseException as error:  # KeyboardInterrupt included: report it, keep the app alive
                 traceback.print_exc(file=sys.stdout)
-                self.messages.put(('done', (done, None, error)))
+                self.messages.put(('done', (task, done, None, error)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -609,9 +617,16 @@ class App(ttk.Frame):
                 if kind == 'log':
                     self.write_log(payload)
                 elif kind == 'progress':
-                    self.set_progress(*payload)
+                    if self.busy:
+                        self.set_progress(*payload)
                 elif kind == 'done':
-                    done, result, error = payload
+                    task, done, result, error = payload
+                    if task is not self.task:
+                        # A stopped download finishing its last request: just show its saved files.
+                        self.write_log('Stopped download has finished; its partial results are saved.\n')
+                        self.refresh()
+                        continue
+                    self.task = None
                     self.busy = False
                     self.status.config(text='Failed: ' + str(error) if error else 'Done.')
                     if error:
@@ -657,13 +672,14 @@ class App(ttk.Frame):
         if self.dev.get() and self.reuse_map.get() and self.selected_run():
             category_map = self.selected_run().folder / 'category_map.json'
         alternative = self.dev.get() and self.alternative_units.get()
-        self.cancel.clear()
+        retry_too_big = self.dev.get() and self.retry_too_big.get()
+        self.cancel = cancel = threading.Event()  # One per download, so a stopped one stays stopped.
 
         def work():
             DATA.mkdir(parents=True, exist_ok=True)
             return download_categories.run(username, password, timeout, alternative, category_map,
-                                           output_root=DATA, cancel=self.cancel,
-                                           progress=self.report_progress)
+                                           output_root=DATA, cancel=cancel,
+                                           progress=self.report_progress, retry_too_big=retry_too_big)
 
         def done(result):
             _, report = result
@@ -679,8 +695,17 @@ class App(ttk.Frame):
         self.start('download', 'Downloading the price list (this can take several minutes)', work, done)
 
     def stop_download(self):
+        """Stop at once as far as the user can see.
+
+        A request already sent to Démos can't be interrupted, so the worker finishes it
+        in the background, saves what it has, and its result is ignored (see pump).
+        """
         self.cancel.set()
-        self.status.config(text='Stopping after the current category finishes…')
+        self.task = None
+        self.busy = False
+        self.status.config(text='Download stopped. Categories already downloaded are kept.')
+        self.write_log('Stopped by user.\n')
+        self.update_buttons()
 
     def show_run_folder(self):
         run = self.selected_run()

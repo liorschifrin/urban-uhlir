@@ -7,6 +7,7 @@ venv/
 
 # Downloaded data and generated workbooks (re-create them by running the scripts).
 Demos_recursive_*/
+known_too_big.json
 output/
 
 # Excel lock files while a workbook is open.

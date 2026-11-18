@@ -45,14 +45,14 @@ python app.py          # add --dev for developer mode
 
 The window has three steps:
 
-1. **Price list from Démos**: when the latest download ran and how many rows it has, with a warning if categories failed. **Download new price list** runs `download_categories.py`; **Stop download** stops after the current category and keeps what was downloaded. The first download asks for the Démos login and saves it to `.env`; change it under Account → Change Démos login.
+1. **Price list from Démos**: when the latest download ran and how many rows it has, with a warning if categories failed. **Download new price list** runs `download_categories.py`, showing an approximate percentage and the elapsed time. **Stop download** stops at once; a request already sent to Démos finishes in the background and everything downloaded so far is kept. The first download asks for the Démos login and saves it to `.env`; change it under Account → Change Démos login.
 2. **Excel template**: which template is used and whether it is usable (empty, macros included).
 3. **Workbook with products**: **Create workbook** fills a copy of the template from the latest download and offers to open it in Excel. Recent workbooks are listed below.
 
 **Developer mode** (View → Developer mode, or `--dev`) adds the details log and:
 
 - a table of every download run; select one to build from it instead of the latest
-- download options: timeout, alternative units, reuse a run's category map (skips reading the category tree)
+- download options: timeout, alternative units, reuse a run's category map (skips reading the category tree), retry too-big categories
 - choosing any template or CSV file, opening a run's `report.json`
 - **Make empty template…**, **Export VBA to vba/** and **Run tests**
 
@@ -186,6 +186,8 @@ git pull
 ## Downloader details
 
 `download_categories.py` is standalone: it has its own login, export and CSV-reading code. Run it with `python download_categories.py`. It starts with IDs **2, 3, and 4**, one at a time. If an export receives an HTTP **5xx server error** (including 504), or the explicit export-selection-limit rejection, it tries each direct child sequentially. Failed children are split again until a download succeeds or there are no children left. A successful parent ends that branch. Failed leaves are reported and the remaining categories continue.
+
+**Categories that are too big.** The Démos server refuses some large categories (HTTP 504 after about 30 seconds). A category refused in 2 runs in a row is remembered in `known_too_big.json` (next to the run folders) and skipped straight to its subcategories, saving that wait. Skipped categories are listed as `skipped_as_too_big` in `report.json` and also count as fallback branches, since a parent can contain products none of its subcategories have. A successful download forgets a category, and remembered ones are tried again after 30 days. Use `--retry-too-big` (or the developer-mode option) to try them now. On first use, the list is learned from the earlier runs' reports.
 
 Settings at the top include starting IDs/labels, the Category column name, output folder name, timeout, and the slow-failure threshold. `--alternative-units` and `--timeout 600` are available.
 
