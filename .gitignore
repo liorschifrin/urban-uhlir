@@ -17,3 +17,6 @@ output/
 build/
 dist/
 *.spec
+
+# The app remembers the chosen template here.
+settings.json

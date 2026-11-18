@@ -20,7 +20,8 @@ if __name__ == '__main__':
         '--windowed',            # No terminal window; a .app bundle on Mac.
         '--noconfirm',
         '--clean',
-        # The empty template ships inside the app, read-only.
-        '--add-data', f'excel/Example Search Enabled.xlsm{os.pathsep}excel',
+        # Templates and the sample products ship inside the app; on first launch the
+        # templates are copied to Documents/Urban Uhlir/Templates.
+        '--add-data', f'excel{os.pathsep}excel',
         '--osx-bundle-identifier', 'com.urbanuhlir.demoskatalog',
     ])

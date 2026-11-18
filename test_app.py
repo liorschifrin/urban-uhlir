@@ -58,8 +58,9 @@ class AppHelperTests(unittest.TestCase):
         self.assertEqual((run.csv.name, run.rows), ('combined_reparsed.csv', 10))
 
     def test_template_status(self):
-        ok, text = app.template_status(app.DEFAULT_TEMPLATE)
+        ok, text = app.template_status(app.TEMPLATES / app.DEFAULT_TEMPLATE_NAME)
         self.assertTrue(ok, text)
+        self.assertIn('20 sample products, macros included', text)
         self.assertFalse(app.template_status(self.root / 'missing.xlsm')[0])
 
     def test_login_is_saved_to_env_file(self):
@@ -105,6 +106,43 @@ class SourceChoiceTests(unittest.TestCase):
         self.assertIn('20261020', str(self.window.source()[0]))
         self.window.choose_source(0)
         self.assertIn('20261001', str(self.window.source()[0]))
+
+
+
+@unittest.skipIf(app is None, 'tkinter is not available')
+class TemplateChoiceTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = app.tk.Tk()
+        except app.tk.TclError as error:
+            self.skipTest(f'no display: {error}')
+        self.addCleanup(self.root.destroy)
+        self.data = Path(tempfile.mkdtemp())
+        self.templates = self.data / 'Templates'
+        for name, value in (('DATA', self.data), ('TEMPLATES', self.templates),
+                            ('SETTINGS_FILE', self.data / 'settings.json')):
+            patcher = patch.object(app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_shipped_templates_installed_once_without_overwriting(self):
+        app.install_templates()
+        shipped = app.BUNDLED_TEMPLATES / app.DEFAULT_TEMPLATE_NAME
+        installed = self.templates / app.DEFAULT_TEMPLATE_NAME
+        self.assertEqual(installed.read_bytes(), shipped.read_bytes())
+        installed.write_bytes(b'changed by the user')
+        app.install_templates()
+        self.assertEqual(installed.read_bytes(), b'changed by the user')
+
+    def test_copy_is_selected_and_remembered(self):
+        window = app.App(self.root)
+        self.assertEqual(window.template_name, app.DEFAULT_TEMPLATE_NAME)
+        with patch.object(app.simpledialog, 'askstring', return_value='Kitchen: v2'):
+            window.copy_template()
+        self.assertEqual(window.template_name, 'Kitchen v2.xlsm')  # ":" is not allowed in file names
+        self.assertEqual(list(window.template_box['values']), ['Example Search Enabled.xlsm', 'Kitchen v2.xlsm'])
+        self.assertTrue(app.template_status(window.template)[0])
+        self.assertEqual(app.App(app.tk.Toplevel(self.root)).template_name, 'Kitchen v2.xlsm')
 
 
 class CancelTests(unittest.TestCase):

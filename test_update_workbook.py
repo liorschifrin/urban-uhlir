@@ -1,4 +1,4 @@
-"""Offline checks for update_workbook.py and make_empty_template.py on a small synthetic workbook."""
+"""Offline checks for update_workbook.py and make_template.py on a small synthetic workbook."""
 import csv
 import tempfile
 import unittest
@@ -6,7 +6,9 @@ from pathlib import Path
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 
-import make_empty_template
+from unittest.mock import patch
+
+import make_template
 import update_workbook as app
 
 NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -73,7 +75,7 @@ class UpdateWorkbookTests(unittest.TestCase):
         self.filled = self.folder / 'filled.xlsm'
         make_filled_workbook(self.filled)
         self.template = self.folder / 'template.xlsm'
-        make_empty_template.make_empty_template(self.filled, self.template)
+        make_template.empty_copy(self.filled, self.template)
         self.csv = self.folder / 'combined.csv'
 
     def write_csv(self, rows):
@@ -150,12 +152,12 @@ class RepeatTests(unittest.TestCase):
         self.assertEqual(categories, ['Kování a doplňkový materiál'])
 
 
-class EmptyTemplateTests(unittest.TestCase):
-    def test_empty_template_keeps_layout_and_prunes_strings(self):
+class TemplateTests(unittest.TestCase):
+    def test_empty_copy_keeps_layout_and_prunes_strings(self):
         folder = Path(tempfile.mkdtemp())
         filled, empty = folder / 'filled.xlsm', folder / 'empty.xlsm'
         make_filled_workbook(filled)
-        removed = make_empty_template.make_empty_template(filled, empty)
+        removed = make_template.empty_copy(filled, empty)
         self.assertEqual(removed, 1)  # "Old product" was only used by produkty.
         with ZipFile(empty) as book:
             catalog = cells(book, 'xl/worksheets/sheet1.xml')
@@ -168,13 +170,39 @@ class EmptyTemplateTests(unittest.TestCase):
         self.assertIn('<c r="A2" s="5"/>', sheet)
         self.assertNotIn('D2', catalog)
 
+    def test_template_gets_sample_products_which_real_data_replaces(self):
+        folder = Path(tempfile.mkdtemp())
+        filled, template = folder / 'filled.xlsm', folder / 'template.xlsm'
+        make_filled_workbook(filled)
+        removed, samples = make_template.make_template(filled, template)
+        self.assertEqual((removed, samples), (1, 20))
+        self.assertEqual(app.catalog_product_count(template), 20)
+        with ZipFile(template) as book:
+            catalog = cells(book, 'xl/worksheets/sheet1.xml')
+            settings = cells(book, 'xl/worksheets/sheet2.xml')
+        self.assertTrue(catalog['E2'].startswith('UKÁZKA'))
+        self.assertEqual((settings['A3'], settings['A5']), ('Kování a doplňkový materiál', 'Hrany, lišty a lepidla'))
+
+        source = folder / 'combined.csv'
+        with source.open('w', encoding='utf-8-sig', newline='') as handle:
+            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', '1', 'G', '5', 'Real', *[''] * 8]])
+        output = folder / 'out.xlsm'
+        _, _, _, added = app.update_workbook(template, source, output)
+        self.assertEqual(added, [])  # The sample data already listed the categories.
+        with ZipFile(output) as book:
+            catalog = cells(book, 'xl/worksheets/sheet1.xml')
+        self.assertEqual(catalog['E2'], 'Real')
+        self.assertNotIn('E3', catalog)  # Every sample row is gone.
+        self.assertEqual(catalog['P3'], '7')
+
     def test_filled_workbook_is_rejected_as_template(self):
         folder = Path(tempfile.mkdtemp())
         filled, source = folder / 'filled.xlsm', folder / 'combined.csv'
         make_filled_workbook(filled)
         with source.open('w', encoding='utf-8-sig', newline='') as handle:
             csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', *['1'] * 12]])
-        with self.assertRaisesRegex(RuntimeError, 'already contains products'):
+        with patch.object(app, 'TEMPLATE_MAX_PRODUCTS', 0), \
+             self.assertRaisesRegex(RuntimeError, 'looks like a filled workbook'):
             app.update_workbook(filled, source, folder / 'out.xlsm')
 
 
