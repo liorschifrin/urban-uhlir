@@ -1,20 +1,24 @@
-# Démos CSV downloader
+# Urban Uhlíř: Démos price list and product-search workbook
+
+Downloads the Démos price list as CSV and puts it into the `kalkulace` workbook, whose search pop-up finds products as you type.
 
 ## What's in this repo
 
 | Path | What it is |
 |---|---|
-| `download_categories.py` | Sequential downloader with subcategory fallback (recommended; see below) |
-| `export_demos.py` | Concurrent downloader for categories 2/3/4 (fails on large categories with 504s) |
-| `update_workbook.py` | Copies the empty template and fills its `produkty` tab from a downloaded CSV |
+| `download_categories.py` | Downloads Démos categories 2, 3 and 4 into one combined CSV |
+| `update_workbook.py` | Copies the empty template and fills its `produkty` tab from that CSV |
 | `excel/Example Search Enabled.xlsm` | **Empty template**: the product-search workbook with macros and formulas but no products |
 | `make_empty_template.py` | Rebuilds the empty template from a workbook that contains products |
-| `vba/` | The workbook's macros as text, exported by `export_vba.py`, for reading and reviewing changes |
+| `vba/` | The workbook's macros as text, for reading and reviewing changes |
 | `export_vba.py` | Re-exports `vba/` from the template after macros change in Excel |
+| `DEMOS_EXPORT_CONTEXT.md` | Notes on how the Démos website's export works |
 
-Downloaded CSVs (`Demos_recursive_*/`, `Demos_combined_*.csv`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
+Downloaded CSVs (`Demos_recursive_*/`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
 
 ## Setup
+
+Requires Python 3.9 or newer. In a terminal in this repo's folder:
 
 ```sh
 python3 -m venv venv
@@ -23,7 +27,7 @@ python -m pip install -r requirements.txt -r requirements-dev.txt
 python -m unittest discover -s .      # offline checks, no account needed
 ```
 
-For `download_categories.py`, put your Démos login in a file named `.env` in this folder (it is ignored by git). `export_demos.py` reads the same variables from your shell instead (see below):
+Put your Démos login in a file named `.env` in this folder. It is ignored by git, and the script never prints it:
 
 ```
 DEMOS_USERNAME=your-username
@@ -66,7 +70,7 @@ The real macros live inside `excel/Example Search Enabled.xlsm` (in its `vbaProj
 
 1. Open `excel/Example Search Enabled.xlsm`, then Tools → Macro → Visual Basic Editor (Windows: Alt+F11). Edit and save.
 2. Run `python export_vba.py` to refresh `vba/`.
-3. Commit both the workbook and `vba/` on a branch (see "Working with git").
+3. Commit both the workbook and `vba/` on a branch (see "Working with git and GitHub").
 
 **Change written in `vba/`** (e.g. by a coding assistant):
 
@@ -78,23 +82,25 @@ The real macros live inside `excel/Example Search Enabled.xlsm` (in its `vbaProj
 
 Keep the template empty: if you add products while testing, run `make_empty_template.py` before committing, or don't save. The macro already handles Mac and Windows: its only Windows API calls (screen DPI, for positioning the pop-up) are inside `#If Mac Then ... #Else`.
 
-## Working with git (for teammates new to it)
+## Working with git and GitHub
 
-Install [git](https://git-scm.com/downloads) and the [GitHub CLI](https://cli.github.com/), then sign in once with `gh auth login` (choose GitHub.com → HTTPS → log in with a web browser). Ask the repo owner to add you as a collaborator first.
+You need [git](https://git-scm.com/downloads) installed and a GitHub account with access to the repo.
 
-**1. Get the repo (once):**
+**1. Get the repo (once).** On https://github.com/liorschifrin/urban-uhlir, click the green **Code** button and copy the HTTPS link. Then in a terminal, in the folder where you want the project:
 
 ```sh
-gh repo clone liorschifrin/urban-uhlir
+git clone https://github.com/liorschifrin/urban-uhlir.git
 cd urban-uhlir
 ```
 
-**2. Before starting any change, update and make a branch.** A branch is your own copy of the project where changes don't affect anyone else until they're reviewed.
+The first time you push, git asks you to sign in to GitHub: a browser window opens on Mac and Windows. If it asks for a password in the terminal instead, use a personal access token (GitHub → your picture → **Settings** → **Developer settings** → **Personal access tokens**), not your GitHub password.
+
+**2. Before starting any change, update and make a branch.** A branch is your own line of work; nothing reaches `main` until it is reviewed.
 
 ```sh
 git switch main
-git pull                                  # get everyone else's latest changes
-git switch -c fix-search-accents          # new branch; name it after your change
+git pull                                  # get everyone's latest changes
+git switch -c fix-search-accents          # new branch, named after your change
 ```
 
 **3. Make your change**, then see what changed:
@@ -104,7 +110,7 @@ git status                                # which files changed
 git diff                                  # the exact lines (workbooks just show "binary")
 ```
 
-**4. Save a snapshot (commit)** with a short description:
+**4. Commit** (save a snapshot with a short description):
 
 ```sh
 git add vba/modProductPicker.bas "excel/Example Search Enabled.xlsm"   # or: git add -A for everything
@@ -113,139 +119,38 @@ git commit -m "Ignore accents when searching product names"
 
 Commit as often as you like; each commit is a checkpoint you can return to.
 
-**5. Upload your branch (push):**
+**5. Push** (upload your branch to GitHub):
 
 ```sh
 git push -u origin fix-search-accents     # first push of a branch; afterwards just: git push
 ```
 
-**6. Open a pull request (PR)** so someone can review before it goes into `main`:
+**6. Open a pull request (PR)** so someone can review the change before it goes into `main`:
+
+1. Go to https://github.com/liorschifrin/urban-uhlir. A yellow bar shows your recently pushed branch: click **Compare & pull request**. (If it isn't there, open the **Pull requests** tab → **New pull request**, keep *base* as `main` and choose your branch as *compare*.)
+2. Write a title and describe what you changed and how you tested it, e.g. "searched for 'zavesy' in Excel on Mac, the pop-up found Závěsy".
+3. Optionally pick a reviewer under **Reviewers** on the right, then click **Create pull request**.
+
+If the reviewer asks for changes, edit, commit and `git push` again on the same branch; the PR updates itself.
+
+**7. Merge.** Once approved, click **Merge pull request** → **Confirm merge** on the PR page, then **Delete branch**. Back in the terminal:
 
 ```sh
-gh pr create --fill                       # or open the link git printed, in your browser
+git switch main
+git pull
 ```
-
-Describe what you changed and how you tested it (e.g. "searched for 'zavesy' in Excel on Mac, the pop-up found Závěsy"). If a reviewer asks for changes, edit, commit and `git push` again on the same branch; the PR updates itself. Once approved, click **Merge** on GitHub, then locally run `git switch main && git pull`.
 
 **Good to know**
 
-- Two people can't both change the workbook and merge cleanly: git can't combine two edited `.xlsm` files, only pick one. Tell the team before editing the template, and keep PRs that touch it small and quick.
+- Git can't combine two people's edits to the same `.xlsm`, only keep one of them. Tell the team before editing the template, and keep PRs that touch it small and quick to merge.
 - Never commit `.env` or downloaded data; `.gitignore` already blocks them. Check `git status` before committing.
-- Made a mess before committing? `git restore <file>` throws away your changes to that file. Unsure about anything, ask before using commands with `--force` or `reset`.
+- To throw away uncommitted changes to a file: `git restore <file>`. Ask before using any command with `--force` or `reset`.
 
-## Downloading
+## Downloader details
 
-Downloads categories **2, 3, and 4 concurrently**, adds a Category column on the left, and saves **one combined CSV**. Optionally fills an Excel template's existing Data tab and saves a new workbook copy.
+`download_categories.py` is standalone: it has its own login, export and CSV-reading code. Run it with `python download_categories.py`. It starts with IDs **2, 3, and 4**, one at a time. If an export receives an HTTP **5xx server error** (including 504), or the explicit export-selection-limit rejection, it tries each direct child sequentially. Failed children are split again until a download succeeds or there are no children left. A successful parent ends that branch. Failed leaves are reported and the remaining categories continue.
 
-## 1. Install requirements
-
-Requires Python 3.9 or newer. Open a terminal in this repo's folder:
-
-```sh
-python -m pip install -r requirements.txt
-```
-
-On macOS/Linux, use `python3` instead of `python` if necessary. On Windows, `py` can also be used. If dependencies are missing, the script prints the installation command for the Python interpreter you used.
-
-## 2. Set credentials in your shell
-
-Windows PowerShell:
-
-```powershell
-$env:DEMOS_USERNAME = 'your-username'
-$env:DEMOS_PASSWORD = 'your-password'
-```
-
-macOS/Linux (zsh/bash):
-
-```sh
-export DEMOS_USERNAME='your-username'
-export DEMOS_PASSWORD='your-password'
-```
-
-These variables apply to the current shell and programs launched from it. The script never writes credentials to files or prints them. Commands containing literal passwords may remain in your shell history.
-
-## 3. Run
-
-Combined CSV only:
-
-```sh
-python export_demos.py
-```
-
-Combined CSV plus an Excel copy:
-
-```sh
-python export_demos.py --excel "../calculation kitchen 260217.xlsm"
-```
-
-Use quotes around file paths containing spaces. An absolute Excel path also works on Windows or macOS. Run `python export_demos.py --help` to see options. `--timeout 600` controls seconds of network inactivity; `--alternative-units` switches units.
-
-## Easy settings at the top of export_demos.py
-
-```python
-CATEGORIES = [
-    (2, 'Category 2'),
-    (3, 'Category 3'),
-    (4, 'Category 4'),
-]
-CATEGORY_COLUMN = 'Category'
-DATA_SHEET = 'Data'
-CSV_FILENAME = 'Demos_combined_{timestamp}.csv'
-EXCEL_FILENAME = '{workbook}_with_Data_{timestamp}{extension}'
-```
-
-Change each pair's first value to select an ID and its second value to choose the label added to that category's rows. Downloads run concurrently, but the combined CSV follows this list's order. Individual CSVs are temporary and removed automatically.
-
-Outputs go into your terminal's current folder. You can put a path in a filename setting; use forward slashes for portability. `{timestamp}` is replaced with a UTC timestamp. Excel also supports `{workbook}` (source filename without extension) and `{extension}` (`.xlsx` or `.xlsm`). Keep `{extension}` to preserve macros. Existing output files are never overwritten.
-
-## Prepare the Excel template once
-
-1. Create a worksheet named **Data**, preferably on the far left. The script keeps the template's tab order.
-2. Put the combined CSV's exact column headers in row 1, starting at A1. The first is **Category**, followed by the original download headers in their original order. Run CSV-only mode first to see the required headers.
-3. Leave the rest of Data empty. Ordinary cell formatting is fine; use unmerged cells rather than an Excel Table.
-4. Define named ranges such as `ProductNames = Data!$C$2:$C$10000`, using the appropriate column and enough rows for your data.
-5. In other sheets, use `=ProductNames` as a List data-validation source. Save the template.
-
-The script checks that Data exists and contains only headers before downloading. It checks exact header agreement after download, then fills rows starting at row 2. If headers differ, the combined CSV is still saved and the workbook is not exported.
-
-Only Data's cell area and used-range dimension are updated. Its original header formatting is retained. Other sheets, validation, named ranges, macros, and package parts remain unchanged. The script does not move tabs, expand named ranges, or resize Excel Tables. Imported values are text so product codes and leading zeros survive. Excel performs any formula recalculation when opened.
-
-Always supply the **empty template**, rather than a previously filled output. The original workbook is never modified. Both `.xlsx` and `.xlsm` are supported; old `.xls` and binary `.xlsb` files are not.
-
-## Troubleshooting and verification
-
-- Missing credentials: set both environment variables in the same terminal used to run Python.
-- Missing Data tab or values below its headers: prepare/use the empty template.
-- Existing output: keep `{timestamp}` or change the configured filename.
-- Close an output workbook in Excel if Windows reports a permission error.
-- Network/login failure: check credentials and website access. Direct HTTP login may fail if the website requires browser authentication.
-
-There are no automatic export retries. Server generation may continue after a timeout, and the website may reject concurrent requests. Live authentication and server concurrency still require verification with your account; offline checks do not establish full catalogue coverage.
-
-Offline checks (no credentials or network needed):
-
-```sh
-python -m unittest discover -s .
-```
-
-## Sequential downloader with subcategory fallback
-
-`download_categories.py` is standalone: it contains its own login, export, and CSV-reading helpers and does not need `export_demos.py`. It still requires the `requests` and `beautifulsoup4` packages and the same credential environment variables. You can copy it to another folder and install its dependencies with:
-
-```sh
-python -m pip install "requests>=2.32,<3" "beautifulsoup4>=4.12,<5"
-```
-
-Run it with:
-
-```sh
-python download_categories.py
-```
-
-On macOS/Linux, use `python3` if needed. It starts with IDs **2, 3, and 4**, one at a time. If an export receives an HTTP **5xx server error** (including 504), or the explicit export-selection-limit rejection, it tries each direct child sequentially. Failed children are split again until a download succeeds or there are no children left. A successful parent ends that branch. Failed leaves are reported and the remaining categories continue.
-
-Settings at the top include starting IDs/labels, the Category column name, output folder name, timeout, and the slow-failure threshold. `--alternative-units` and `--timeout 600` are available. This script has no Excel option.
+Settings at the top include starting IDs/labels, the Category column name, output folder name, timeout, and the slow-failure threshold. `--alternative-units` and `--timeout 600` are available.
 
 Each new run folder contains:
 
