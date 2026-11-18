@@ -367,12 +367,14 @@ def combine_downloads(successes, destination):
     return count
 
 
-def download_tree(session, tree, folder, timeout, alternative=False, cancel=None):
+def download_tree(session, tree, folder, timeout, alternative=False, cancel=None, progress=None):
     """Try roots sequentially, recursively splitting server-failed categories.
 
     All successful original CSVs remain in downloads/. Attempts are logged as they
     finish. A final report and combined CSV are produced even after Ctrl+C, or
     after `cancel` (a threading.Event) is set; that takes effect between categories.
+    progress(fraction, text), if given, gets an estimate: each root category is an
+    equal share, and a failed category's share is split among its children.
     """
     downloads = folder / 'downloads'
     downloads.mkdir()
@@ -381,17 +383,24 @@ def download_tree(session, tree, folder, timeout, alternative=False, cancel=None
     visited = set()
     stopped = False
     interrupted = False
+    finished = 0.0
 
-    def visit(category_id, root_id, label):
+    def report_progress(text):
+        if progress:
+            progress(min(finished, 1.0), text)
+
+    def visit(category_id, root_id, label, share):
         """Attempt this node once; only visit children when its server export fails."""
-        nonlocal expected_headers, stopped
+        nonlocal expected_headers, stopped, finished
         if stopped or category_id in visited:
+            finished += share
             return
         if cancel is not None and cancel.is_set():
             raise KeyboardInterrupt
         visited.add(category_id)
         node = tree[category_id]
         path = downloads / f'category_{category_id}.csv'
+        report_progress(f'Downloading {node["name"]}')
         started = time.perf_counter()
         record = {'category_id': category_id, 'root_id': root_id, 'name': node['name'],
                   'started_utc': datetime.now(timezone.utc).isoformat(),
@@ -429,17 +438,20 @@ def download_tree(session, tree, folder, timeout, alternative=False, cancel=None
                 fallback_branches.append(category_id)
                 print(f'Trying direct children of {category_id}: {node["childIds"]}', flush=True)
                 for child_id in node['childIds']:
-                    visit(child_id, root_id, label)
+                    visit(child_id, root_id, label, share / len(node['childIds']))
+                return
+            finished += share
             return
 
         # Successful parents end their branch to avoid combining them with children.
         record.update(seconds=round(time.perf_counter() - started, 3), outcome='success', file=str(path))
         append_log(folder / 'attempts.csv', record)
         successes.append({'category_id': category_id, 'root_id': root_id, 'label': label, 'file': str(path)})
+        finished += share
 
     try:
         for root_id, label in START_CATEGORIES:
-            visit(root_id, root_id, label)
+            visit(root_id, root_id, label, 1 / len(START_CATEGORIES))
     except KeyboardInterrupt:
         interrupted = True
         print('Interrupted; saving the completed downloads and report.', flush=True)
@@ -456,13 +468,14 @@ def download_tree(session, tree, folder, timeout, alternative=False, cancel=None
         # Save the failure report before merging so it survives any merge/disk error.
         report_path = folder / 'report.json'
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        report_progress('Combining the downloaded files')
         report['combined_rows'] = combine_downloads(successes, folder / COMBINED_FILENAME)
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     return report
 
 
 def run(username, password, timeout=TIMEOUT, alternative=False, category_map=None,
-        output_root='.', cancel=None):
+        output_root='.', cancel=None, progress=None):
     """Sign in, read the hierarchy, download everything into a new run folder.
 
     Returns (folder, report). Used by main() and by the desktop app.
@@ -493,7 +506,7 @@ def run(username, password, timeout=TIMEOUT, alternative=False, category_map=Non
         folder.mkdir(parents=True, exist_ok=False)
         (folder / 'category_map.json').write_text(json.dumps(list(tree.values()), ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'Saving this run to {folder}', flush=True)
-        report = download_tree(session, tree, folder, timeout, alternative, cancel)
+        report = download_tree(session, tree, folder, timeout, alternative, cancel, progress)
         print(f'Finished: {len(report["successful_downloads"])} CSVs, {report["combined_rows"]:,} combined rows. See report.json.')
         if report['fallback_branches']:
             print('Coverage warning: subcategories may omit parent-only products. See fallback_branches in report.json.')

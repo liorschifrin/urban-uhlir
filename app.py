@@ -184,6 +184,48 @@ class QueueWriter:
 
 # ----------------------------------- GUI ------------------------------------
 
+class Tooltip:
+    """A small explanation that appears after hovering over a widget for half a second."""
+
+    def __init__(self, widget, text, delay=500):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.window = self.pending = None
+        widget.bind('<Enter>', self.schedule, add='+')
+        widget.bind('<Leave>', self.hide, add='+')
+        widget.bind('<ButtonPress>', self.hide, add='+')
+
+    def schedule(self, _=None):
+        self.hide()
+        self.pending = self.widget.after(self.delay, self.show)
+
+    def show(self):
+        self.pending = None
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        self.window = tk.Toplevel(self.widget)
+        self.window.wm_overrideredirect(True)
+        tk.Label(self.window, text=self.text, justify='left', wraplength=320, padx=8, pady=5,
+                 background='#ffffe0', foreground='black', relief='solid', borderwidth=1).pack()
+        # Buttons on the right of the window: end the tip at the button's right edge.
+        self.window.update_idletasks()
+        right = self.widget.winfo_rootx() + self.widget.winfo_width()
+        x = max(4, min(x, right - self.window.winfo_reqwidth()))
+        self.window.wm_geometry(f'+{x}+{y}')
+
+    def hide(self, _=None):
+        if self.pending:
+            self.widget.after_cancel(self.pending)
+            self.pending = None
+        if self.window:
+            self.window.destroy()
+            self.window = None
+
+
+def tip(widget, text):
+    Tooltip(widget, text)
+    return widget
+
+
 class LoginDialog(tk.Toplevel):
     def __init__(self, parent, username=''):
         super().__init__(parent)
@@ -225,6 +267,7 @@ class App(ttk.Frame):
         self.root = root
         self.messages = queue.Queue()
         self.busy = False
+        self.started_at = None
         self.cancel = threading.Event()
         self.template = DEFAULT_TEMPLATE
         self.source_csv = None      # dev mode: a CSV picked by hand instead of a run
@@ -251,11 +294,11 @@ class App(ttk.Frame):
         self.build_workbook()
         self.build_dev()
         self.build_log()
-        self.status = ttk.Label(self, text='', foreground='gray')
-        self.status.grid(row=10, column=0, sticky='ew', pady=(8, 0))
+        self.build_progress()
         self.apply_mode()
         self.refresh()
         self.after(100, self.pump)
+        self.after(1000, self.tick)
 
     # ---- layout ----
 
@@ -290,14 +333,18 @@ class App(ttk.Frame):
         self.login_info.grid(row=2, column=0, sticky='w', pady=(4, 0))
         buttons = ttk.Frame(frame)
         buttons.grid(row=0, column=1, rowspan=3, sticky='ne')
-        self.download_button = ttk.Button(buttons, text='Download new price list', command=self.download)
+        self.download_button = tip(ttk.Button(buttons, text='Download new price list', command=self.download),
+                                   'Signs in to demos24plus.com and downloads the whole price list again. '
+                                   'Takes several minutes; the result is kept next to earlier downloads.')
         self.download_button.pack(fill='x')
-        self.cancel_button = ttk.Button(buttons, text='Stop download', command=self.stop_download)
+        self.cancel_button = tip(ttk.Button(buttons, text='Stop download', command=self.stop_download),
+                                 'Stops after the category being downloaded now finishes. '
+                                 'Everything downloaded so far is kept.')
         self.cancel_button.pack(fill='x', pady=(4, 0))
-        self.download_folder_button = ttk.Button(buttons, text='Show files', command=self.show_run_folder)
+        self.download_folder_button = tip(ttk.Button(buttons, text='Show files', command=self.show_run_folder),
+                                          "Opens the download's folder: the combined CSV, each category's "
+                                          'CSV, and report.json with any failures.')
         self.download_folder_button.pack(fill='x', pady=(4, 0))
-        self.progress = ttk.Progressbar(frame, mode='indeterminate')
-        self.progress.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(8, 0))
 
     def build_template(self):
         frame = self.section(1, '2. Excel template')
@@ -307,9 +354,13 @@ class App(ttk.Frame):
         self.template_state.grid(row=1, column=0, sticky='w')
         self.template_buttons = ttk.Frame(frame)
         self.template_buttons.grid(row=0, column=1, rowspan=2, sticky='ne')
-        ttk.Button(self.template_buttons, text='Open template', command=lambda: open_path(self.template)).pack(fill='x')
-        ttk.Button(self.template_buttons, text='Choose template…', command=self.choose_template).pack(fill='x', pady=(4, 0))
-        ttk.Button(self.template_buttons, text='Use default', command=self.default_template).pack(fill='x', pady=(4, 0))
+        tip(ttk.Button(self.template_buttons, text='Open template', command=lambda: open_path(self.template)),
+            'Opens the template in Excel, e.g. to change macros or formulas. '
+            'Keep it empty: do not save products into it.').pack(fill='x')
+        tip(ttk.Button(self.template_buttons, text='Choose template…', command=self.choose_template),
+            'Use a different empty workbook as the template for this session.').pack(fill='x', pady=(4, 0))
+        tip(ttk.Button(self.template_buttons, text='Use default', command=self.default_template),
+            'Go back to the template that comes with the app (excel/ in the repo).').pack(fill='x', pady=(4, 0))
 
     def build_workbook(self):
         frame = self.section(2, '3. Workbook with products')
@@ -317,7 +368,9 @@ class App(ttk.Frame):
         self.build_info.grid(row=0, column=0, sticky='w')
         buttons = ttk.Frame(frame)
         buttons.grid(row=0, column=1, sticky='ne')
-        self.build_button = ttk.Button(buttons, text='Create workbook', command=self.build)
+        self.build_button = tip(ttk.Button(buttons, text='Create workbook', command=self.build),
+                                'Makes a new copy of the template with the downloaded products in the '
+                                'produkty tab. The template itself is not changed.')
         self.build_button.pack(fill='x')
         self.recent = ttk.Treeview(frame, columns=('created',), height=4, selectmode='browse')
         self.recent.heading('#0', text='Recent workbooks (double-click to open)')
@@ -327,9 +380,11 @@ class App(ttk.Frame):
         self.recent.bind('<Double-1>', lambda _: self.open_selected_workbook())
         row = ttk.Frame(frame)
         row.grid(row=2, column=0, columnspan=2, sticky='e', pady=(4, 0))
-        ttk.Button(row, text='Open', command=self.open_selected_workbook).pack(side='left')
-        ttk.Button(row, text='Show in folder', command=lambda: self.selected_workbook() and
-                   reveal(self.selected_workbook())).pack(side='left', padx=(4, 0))
+        tip(ttk.Button(row, text='Open', command=self.open_selected_workbook),
+            'Opens the selected workbook in Excel.').pack(side='left')
+        tip(ttk.Button(row, text='Show in folder', command=lambda: self.selected_workbook() and
+                       reveal(self.selected_workbook())),
+            'Shows the selected workbook in Finder / Explorer, e.g. to send it to someone.').pack(side='left', padx=(4, 0))
 
     def build_dev(self):
         self.dev_frame = frame = self.section(3, 'Developer tools')
@@ -341,26 +396,71 @@ class App(ttk.Frame):
             self.run_table.heading(column, text=title)
             self.run_table.column(column, width=width, stretch=column == 'file')
         self.run_table.grid(row=0, column=0, columnspan=2, sticky='ew')
+        tip(self.run_table, 'Every download run, newest first. Select one to create the workbook from it; '
+                            'double-click to open its folder. "Missing" = categories that failed.')
         self.run_table.bind('<<TreeviewSelect>>', lambda _: self.update_build_info())
         self.run_table.bind('<Double-1>', lambda _: self.selected_run() and open_path(self.selected_run().folder))
         options = ttk.Frame(frame)
         options.grid(row=1, column=0, sticky='w', pady=(8, 0))
-        ttk.Label(options, text='Timeout (s)').pack(side='left')
-        ttk.Spinbox(options, from_=30, to=3600, increment=30, width=6, textvariable=self.timeout).pack(side='left', padx=(4, 12))
-        ttk.Checkbutton(options, text='Alternative units', variable=self.alternative_units).pack(side='left')
-        ttk.Checkbutton(options, text="Reuse selected run's category map",
-                        variable=self.reuse_map).pack(side='left', padx=(12, 0))
+        timeout_tip = ('Seconds without any network activity before a download attempt gives up. '
+                       'The Démos server often cuts off large exports after about 30 s on its own.')
+        tip(ttk.Label(options, text='Timeout (s)'), timeout_tip).pack(side='left')
+        tip(ttk.Spinbox(options, from_=30, to=3600, increment=30, width=6, textvariable=self.timeout),
+            timeout_tip).pack(side='left', padx=(4, 12))
+        tip(ttk.Checkbutton(options, text='Alternative units', variable=self.alternative_units),
+            "Ask Démos for prices in alternative units instead of basic units (the site's option).").pack(side='left')
+        tip(ttk.Checkbutton(options, text="Reuse selected run's category map", variable=self.reuse_map),
+            'Skip reading the category tree from the website and use the one saved with the '
+            'selected download run. Faster, but may be out of date.').pack(side='left', padx=(12, 0))
         tools = ttk.Frame(frame)
         tools.grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 0))
-        for text, command in (('Use CSV file…', self.choose_csv),
-                              ('Open report', self.open_report),
-                              ('Make empty template…', self.make_template),
-                              ('Export VBA to vba/', self.export_vba),
-                              ('Run tests', self.run_tests)):
-            button = ttk.Button(tools, text=text, command=command)
+        for text, command, explanation in (
+                ('Use CSV file…', self.choose_csv, 'Build from any combined CSV instead of a download run.'),
+                ('Open report', self.open_report,
+                 "Opens the selected run's report.json: successes, failures and coverage warnings."),
+                ('Make empty template…', self.make_template,
+                 'Saves a copy of a workbook with the produkty tab emptied, to use as the template.'),
+                ('Export VBA to vba/', self.export_vba,
+                 "Writes the template's macros to vba/ as text. Do this after changing macros in Excel, "
+                 'then commit both.'),
+                ('Run tests', self.run_tests, 'Runs the offline tests; output appears in the log.')):
+            button = tip(ttk.Button(tools, text=text, command=command), explanation)
             button.pack(side='left', padx=(0, 4))
             if FROZEN and text in ('Export VBA to vba/', 'Run tests'):
                 button.state(['disabled'])  # These work on the source repo only.
+
+    def build_progress(self):
+        """Bottom bar, shown only while a task runs: progress, percent, elapsed time, status."""
+        self.progress_frame = frame = ttk.Frame(self)
+        frame.grid(row=9, column=0, sticky='ew', pady=(8, 0))
+        frame.columnconfigure(0, weight=1)
+        self.progress = ttk.Progressbar(frame, mode='determinate', maximum=100)
+        self.progress.grid(row=0, column=0, sticky='ew')
+        self.progress_text = ttk.Label(frame, text='', width=16, anchor='e')
+        self.progress_text.grid(row=0, column=1, sticky='e', padx=(8, 0))
+        self.status = ttk.Label(self, text='', foreground='gray')
+        self.status.grid(row=10, column=0, sticky='ew', pady=(4, 0))
+        self.percent = None
+        frame.grid_remove()
+
+    def set_progress(self, fraction, text=None):
+        """Called on the GUI thread with a 0..1 estimate, or None when unknown."""
+        self.percent = None if fraction is None else max(0, min(100, round(fraction * 100)))
+        self.progress['value'] = self.percent or 0
+        if text:
+            self.status.config(text=text + '…')
+        self.tick(reschedule=False)
+
+    def tick(self, reschedule=True):
+        """Update the elapsed-time counter once a second while busy."""
+        if self.busy and self.started_at:
+            seconds = int(datetime.now().timestamp() - self.started_at)
+            elapsed = (f'{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}' if seconds >= 3600
+                       else f'{seconds // 60}:{seconds % 60:02d}')
+            percent = f'{self.percent}%  ·  ' if self.percent is not None else ''
+            self.progress_text.config(text=f'{percent}{elapsed}')
+        if reschedule:
+            self.after(1000, self.tick)
 
     def build_log(self):
         self.log_frame = frame = ttk.Frame(self)
@@ -394,7 +494,11 @@ class App(ttk.Frame):
             selection = self.run_table.selection()
             if selection:
                 return self.runs[int(selection[0])]
-        return self.runs[0] if self.runs else None
+        return self.latest_usable()
+
+    def latest_usable(self):
+        """The newest run with products; a stopped or failed newer attempt doesn't hide it."""
+        return next((run for run in self.runs if run.csv), None)
 
     def selected_workbook(self):
         selection = self.recent.selection()
@@ -411,15 +515,21 @@ class App(ttk.Frame):
 
     def refresh(self):
         self.runs = find_runs()
-        latest = self.runs[0] if self.runs else None
+        latest = self.latest_usable()
         if latest:
             self.download_info.config(text=f'Latest download: {friendly_time(latest.when)}  ·  '
                                            f'{latest.rows:,} rows from {latest.downloaded} category files')
             problems = latest.problems
-            self.download_warning.config(text=('⚠ ' + '; '.join(problems).capitalize() +
-                                               '. The workbook may be missing products.') if problems else '')
+            notes = [('⚠ ' + '; '.join(problems).capitalize() + '. The workbook may be missing products.')
+                     if problems else '']
+            empty_newer = [run for run in self.runs if run.when > latest.when]
+            if empty_newer:
+                notes.append(f'A newer download ({friendly_time(empty_newer[0].when)}) got no products '
+                             f'because {empty_newer[0].problems[0]}.')
+            self.download_warning.config(text='\n'.join(n for n in notes if n))
         else:
-            self.download_info.config(text='Nothing downloaded yet.')
+            self.download_info.config(text='Nothing downloaded yet.' if not self.runs
+                                      else 'No download has products yet.')
             self.download_warning.config(text='')
         username, password = read_login()
         self.login_info.config(text=f'Démos login: {username}' if username and password
@@ -467,10 +577,7 @@ class App(ttk.Frame):
         self.download_folder_button.state(['!disabled'] if self.runs else ['disabled'])
         self.build_button.state(['!disabled'] if ready and csv and template_status(self.template)[0]
                                 else ['disabled'])
-        if self.busy:
-            self.progress.start(12)
-        else:
-            self.progress.stop()
+        (self.progress_frame.grid if self.busy else self.progress_frame.grid_remove)()
 
     # ---- background tasks ----
 
@@ -479,7 +586,9 @@ class App(ttk.Frame):
         if self.busy:
             return
         self.busy = kind
+        self.started_at = datetime.now().timestamp()
         self.status.config(text=label + '…')
+        self.set_progress(0 if kind in ('download', 'build') else None)
         self.write_log(f'\n=== {label} ({datetime.now():%H:%M:%S}) ===\n')
         self.update_buttons()
 
@@ -499,6 +608,8 @@ class App(ttk.Frame):
                 kind, payload = self.messages.get_nowait()
                 if kind == 'log':
                     self.write_log(payload)
+                elif kind == 'progress':
+                    self.set_progress(*payload)
                 elif kind == 'done':
                     done, result, error = payload
                     self.busy = False
@@ -511,6 +622,10 @@ class App(ttk.Frame):
         except queue.Empty:
             pass
         self.after(100, self.pump)
+
+    def report_progress(self, fraction, text=None):
+        """Thread-safe progress callback for the scripts."""
+        self.messages.put(('progress', (fraction, text)))
 
     def write_log(self, text):
         self.log.configure(state='normal')
@@ -547,7 +662,8 @@ class App(ttk.Frame):
         def work():
             DATA.mkdir(parents=True, exist_ok=True)
             return download_categories.run(username, password, timeout, alternative, category_map,
-                                           output_root=DATA, cancel=self.cancel)
+                                           output_root=DATA, cancel=self.cancel,
+                                           progress=self.report_progress)
 
         def done(result):
             _, report = result
@@ -584,7 +700,7 @@ class App(ttk.Frame):
             return
 
         def work():
-            return update_workbook.update_workbook(template, csv, output)
+            return update_workbook.update_workbook(template, csv, output, self.report_progress)
 
         def done(result):
             count, repeats, categories, added = result

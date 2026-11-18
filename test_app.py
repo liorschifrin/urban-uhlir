@@ -44,6 +44,14 @@ class AppHelperTests(unittest.TestCase):
         self.assertEqual(runs[1].problems, [])
         self.assertEqual(runs[1].downloaded, 2)
 
+    def test_stopped_newer_run_does_not_hide_usable_one(self):
+        make_run(self.root, '20261001T100000000000Z')
+        empty = make_run(self.root, '20261020T100000000000Z', interrupted=True)
+        (empty / 'combined.csv').unlink()
+        runs = app.find_runs(self.root)
+        self.assertIsNone(runs[0].csv)
+        self.assertEqual(next(r for r in runs if r.csv).when.day, 1)
+
     def test_reparsed_csv_is_preferred(self):
         make_run(self.root, '20261001T100000000000Z', rows=5, reparsed=True)
         run = app.find_runs(self.root)[0]
@@ -79,6 +87,31 @@ class CancelTests(unittest.TestCase):
             self.assertTrue(report['interrupted'])
             self.assertEqual([s['category_id'] for s in report['successful_downloads']], [1])
             self.assertTrue((Path(folder) / 'report.json').exists())
+
+
+class ProgressTests(unittest.TestCase):
+    def test_failed_category_share_is_split_among_children(self):
+        tree = {1: {'name': 'A', 'childIds': [11, 12], 'parentId': None},
+                11: {'name': 'A1', 'childIds': [], 'parentId': 1},
+                12: {'name': 'A2', 'childIds': [], 'parentId': 1},
+                2: {'name': 'B', 'childIds': [], 'parentId': None}}
+        seen = []
+
+        def fake_export(session, category_id, path, timeout, alternative):
+            if category_id == 1:
+                error = RuntimeError('HTTP 504')
+                error.response = type('Response', (), {'status_code': 504})()
+                raise error
+            path.write_text('Code;Name\n1;X\n', encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(download_categories, 'START_CATEGORIES', [(1, 'One'), (2, 'Two')]), \
+             patch.object(download_categories, 'export', fake_export):
+            download_categories.download_tree(None, tree, Path(folder), 1,
+                                              progress=lambda f, text: seen.append((round(f, 3), text)))
+        # Root A (half) fails and is split: A1 and A2 each count a quarter.
+        self.assertEqual([f for f, _ in seen], [0, 0, 0.25, 0.5, 1.0])
+        self.assertEqual(seen[1][1], 'Downloading A1')
 
 
 if __name__ == '__main__':
