@@ -70,6 +70,43 @@ class AppHelperTests(unittest.TestCase):
             self.assertEqual(app.read_login(), ('user', 'p@ss "word"'))
 
 
+@unittest.skipIf(app is None, 'tkinter is not available')
+class SourceChoiceTests(unittest.TestCase):
+    """The window itself: which download "Create workbook" uses (needs a display)."""
+
+    def setUp(self):
+        try:
+            self.root = app.tk.Tk()
+        except app.tk.TclError as error:
+            self.skipTest(f'no display: {error}')
+        self.data = Path(tempfile.mkdtemp())
+        make_run(self.data, '20261001T100000000000Z', rows=100)
+        make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)  # stopped, has products
+        patcher = patch.object(app, 'DATA', self.data)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.root.destroy)
+        self.window = app.App(self.root)
+
+    def test_stopped_download_is_not_the_default(self):
+        csv, description = self.window.source()
+        self.assertIn('20261001', str(csv))
+        self.assertIn('is not used: the download was stopped', self.window.download_warning.cget('text'))
+
+    def test_developer_can_choose_any_download(self):
+        self.window.dev.set(True)
+        self.window.apply_mode()
+        labels = self.window.source_box['values']
+        self.assertTrue(labels[0].startswith('Newest finished download (01 Oct 2026'))
+        stopped = next(i for i, label in enumerate(labels) if 'stopped' in label)
+        self.window.source_box.current(stopped)
+        self.window.choose_source(stopped)
+        self.root.update()
+        self.assertIn('20261020', str(self.window.source()[0]))
+        self.window.choose_source(0)
+        self.assertIn('20261001', str(self.window.source()[0]))
+
+
 class CancelTests(unittest.TestCase):
     def test_cancel_stops_before_next_category_and_saves_report(self):
         cancel = threading.Event()

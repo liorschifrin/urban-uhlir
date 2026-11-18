@@ -161,6 +161,12 @@ def reveal(path):
         open_path(path.parent)
 
 
+def run_problems(run):
+    """Short problem summary for tables: e.g. "stopped, 8 missing"."""
+    parts = (['stopped'] if run.interrupted else []) + ([f'{run.missing} missing'] if run.missing else [])
+    return ', '.join(parts) if run.csv else 'no products'
+
+
 def friendly_time(when):
     return when.strftime('%d %b %Y, %H:%M')
 
@@ -374,14 +380,26 @@ class App(ttk.Frame):
                                 'Makes a new copy of the template with the downloaded products in the '
                                 'produkty tab. The template itself is not changed.')
         self.build_button.pack(fill='x')
+        # Developer mode: pick which download (or CSV file) the workbook is built from.
+        self.source_row = row = ttk.Frame(frame)
+        row.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        row.columnconfigure(1, weight=1)
+        ttk.Label(row, text='Build from').grid(row=0, column=0, padx=(0, 8))
+        self.source_box = tip(ttk.Combobox(row, state='readonly'),
+                              'Which download the workbook is built from. "Newest finished download" '
+                              'skips downloads that were stopped. "Use CSV file…" under Developer tools '
+                              'adds any CSV here.')
+        self.source_box.grid(row=0, column=1, sticky='ew')
+        self.source_box.bind('<<ComboboxSelected>>', lambda _: self.choose_source(self.source_box.current()))
+        self.source_options = []
         self.recent = ttk.Treeview(frame, columns=('created',), height=4, selectmode='browse')
         self.recent.heading('#0', text='Recent workbooks (double-click to open)')
         self.recent.heading('created', text='Created')
         self.recent.column('created', width=150, stretch=False)
-        self.recent.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        self.recent.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(8, 0))
         self.recent.bind('<Double-1>', lambda _: self.open_selected_workbook())
         row = ttk.Frame(frame)
-        row.grid(row=2, column=0, columnspan=2, sticky='e', pady=(4, 0))
+        row.grid(row=3, column=0, columnspan=2, sticky='e', pady=(4, 0))
         tip(ttk.Button(row, text='Open', command=self.open_selected_workbook),
             'Opens the selected workbook in Excel.').pack(side='left')
         tip(ttk.Button(row, text='Show in folder', command=lambda: self.selected_workbook() and
@@ -394,13 +412,13 @@ class App(ttk.Frame):
         self.run_table = ttk.Treeview(frame, columns=('rows', 'csvs', 'missing', 'file'), height=5,
                                       selectmode='browse')
         for column, title, width in (('#0', 'Download run', 160), ('rows', 'Rows', 80),
-                                     ('csvs', 'CSVs', 50), ('missing', 'Missing', 60), ('file', 'CSV used', 200)):
+                                     ('csvs', 'CSVs', 50), ('missing', 'Problems', 110), ('file', 'CSV used', 170)):
             self.run_table.heading(column, text=title)
             self.run_table.column(column, width=width, stretch=column == 'file')
         self.run_table.grid(row=0, column=0, columnspan=2, sticky='ew')
         tip(self.run_table, 'Every download run, newest first. Select one to create the workbook from it; '
                             'double-click to open its folder. "Missing" = categories that failed.')
-        self.run_table.bind('<<TreeviewSelect>>', lambda _: self.update_build_info())
+        self.run_table.bind('<<TreeviewSelect>>', lambda _: self.table_selected())
         self.run_table.bind('<Double-1>', lambda _: self.selected_run() and open_path(self.selected_run().folder))
         options = ttk.Frame(frame)
         options.grid(row=1, column=0, sticky='w', pady=(8, 0))
@@ -486,6 +504,7 @@ class App(ttk.Frame):
         dev = self.dev.get()
         (self.dev_frame.grid if dev else self.dev_frame.grid_remove)()
         (self.template_buttons.grid if dev else self.template_buttons.grid_remove)()
+        (self.source_row.grid if dev else self.source_row.grid_remove)()
         (self.log_frame.grid if self.show_log.get() or dev else self.log_frame.grid_remove)()
         if not dev:
             self.source_csv = None
@@ -504,8 +523,10 @@ class App(ttk.Frame):
         return self.latest_usable()
 
     def latest_usable(self):
-        """The newest run with products; a stopped or failed newer attempt doesn't hide it."""
-        return next((run for run in self.runs if run.csv), None)
+        """The newest download that finished with products; a stopped one is only used if
+        nothing else has products. A newer stopped or failed attempt never hides it."""
+        usable = [run for run in self.runs if run.csv]
+        return next((run for run in usable if not run.interrupted), usable[0] if usable else None)
 
     def selected_workbook(self):
         selection = self.recent.selection()
@@ -521,7 +542,7 @@ class App(ttk.Frame):
         return None, ''
 
     def refresh(self):
-        self.runs = find_runs()
+        self.runs = find_runs(DATA)
         latest = self.latest_usable()
         if latest:
             self.download_info.config(text=f'Latest download: {friendly_time(latest.when)}  ·  '
@@ -529,10 +550,10 @@ class App(ttk.Frame):
             problems = latest.problems
             notes = [('⚠ ' + '; '.join(problems).capitalize() + '. The workbook may be missing products.')
                      if problems else '']
-            empty_newer = [run for run in self.runs if run.when > latest.when]
-            if empty_newer:
-                notes.append(f'A newer download ({friendly_time(empty_newer[0].when)}) got no products '
-                             f'because {empty_newer[0].problems[0]}.')
+            newer = [run for run in self.runs if run.when > latest.when]
+            if newer:
+                notes.append(f'A newer download ({friendly_time(newer[0].when)}) is not used: '
+                             f'{newer[0].problems[0] if newer[0].problems else "it is incomplete"}.')
             self.download_warning.config(text='\n'.join(n for n in notes if n))
         else:
             self.download_info.config(text='Nothing downloaded yet.' if not self.runs
@@ -546,7 +567,7 @@ class App(ttk.Frame):
         self.run_table.delete(*self.run_table.get_children())
         for index, run in enumerate(self.runs):
             self.run_table.insert('', 'end', iid=str(index), text=friendly_time(run.when),
-                                  values=(f'{run.rows:,}', run.downloaded, run.missing or '',
+                                  values=(f'{run.rows:,}', run.downloaded, run_problems(run),
                                           run.csv.name if run.csv else '(none)'))
         if selected and self.run_table.exists(selected[0]):
             self.run_table.selection_set(selected)
@@ -564,13 +585,50 @@ class App(ttk.Frame):
         self.template_state.config(text=('✓ ' if ok else '✗ ') + text, foreground='#2e7d32' if ok else '#c62828')
 
         self.recent.delete(*self.recent.get_children())
-        for path in recent_workbooks():
+        for path in recent_workbooks(DATA):
             when = datetime.fromtimestamp(path.stat().st_mtime).strftime('%d %b %Y, %H:%M')
             self.recent.insert('', 'end', iid=str(path), text=path.name, values=(when,))
         self.update_build_info()
         self.update_buttons()
 
+    def table_selected(self):
+        self.source_csv = None
+        self.update_build_info()
+
+    def choose_source(self, index):
+        """Developer mode: the "Build from" dropdown changed."""
+        kind, value = self.source_options[index]
+        if kind == 'latest':
+            self.source_csv = None
+            self.run_table.selection_remove(self.run_table.selection())
+        elif kind == 'run':
+            self.run_table.selection_set(str(value))  # Runs table_selected via the select event.
+        self.update_build_info()
+
+    def update_source_box(self):
+        """List the choices for "Build from" and show the current one."""
+        latest = self.latest_usable()
+        options = [('latest', None, 'Newest finished download' +
+                    (f' ({friendly_time(latest.when)})' if latest else ' (none yet)'))]
+        options += [('run', index, f'{friendly_time(run.when)}  ·  {run.rows:,} rows' +
+                     (f'  ·  {run_problems(run)}' if run_problems(run) else ''))
+                    for index, run in enumerate(self.runs) if run.csv]
+        if self.source_csv:
+            options.append(('file', self.source_csv, f'File: {self.source_csv}'))
+        self.source_options = [(kind, value) for kind, value, _ in options]
+        self.source_box['values'] = [label for _, _, label in options]
+        selection = self.run_table.selection()
+        if self.source_csv:
+            current = len(options) - 1
+        elif selection:
+            current = next((i for i, (kind, value) in enumerate(self.source_options)
+                            if kind == 'run' and value == int(selection[0])), 0)
+        else:
+            current = 0
+        self.source_box.current(current)
+
     def update_build_info(self):
+        self.update_source_box()
         csv, description = self.source()
         self.build_info.config(text=f'Fills the template with {description}.' if csv
                                else 'Download a price list first.')
