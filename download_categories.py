@@ -29,6 +29,12 @@ OUTPUT_FOLDER = 'Demos_recursive_{timestamp}'
 COMBINED_FILENAME = 'combined.csv'
 TIMEOUT = 600  # Network inactivity timeout; a server's own timeout may be shorter.
 SLOW_FAILURE_SECONDS = 30
+# Categories the server keeps refusing (HTTP 5xx, usually a 504 after ~30 s) are
+# remembered in this file next to the run folders, and skipped straight to their
+# subcategories. A success forgets them; after the retry period they are tried again.
+TOO_BIG_FILENAME = 'known_too_big.json'
+TOO_BIG_AFTER_FAILURES = 2   # Server failures in a row before a category is skipped.
+TOO_BIG_RETRY_DAYS = 30
 # --------------------------------------------------------------------------
 
 
@@ -367,32 +373,104 @@ def combine_downloads(successes, destination):
     return count
 
 
-def download_tree(session, tree, folder, timeout, alternative=False):
+def record_outcome(too_big, category_id, name, server_failed, when):
+    """Count a category's server failures in a row; a success forgets it."""
+    key = str(category_id)
+    if server_failed:
+        entry = too_big.setdefault(key, {'name': name, 'server_failures': 0})
+        entry['server_failures'] += 1
+        entry['last_failed_utc'] = when
+    else:
+        too_big.pop(key, None)
+
+
+def is_too_big(too_big, category_id, now=None):
+    """True if the category failed often enough, recently enough, to skip it."""
+    entry = too_big.get(str(category_id))
+    if not entry or entry['server_failures'] < TOO_BIG_AFTER_FAILURES:
+        return False
+    age = (now or datetime.now(timezone.utc)) - datetime.fromisoformat(entry['last_failed_utc'])
+    return age.days < TOO_BIG_RETRY_DAYS
+
+
+def load_too_big(root):
+    """Read the known-too-big list, or learn it from earlier runs' reports on first use."""
+    path = Path(root) / TOO_BIG_FILENAME
+    if path.exists():
+        return json.loads(path.read_text(encoding='utf-8'))
+    too_big = {}
+    # Run folder names start with a timestamp, so sorting replays them oldest first.
+    for report_path in sorted(Path(root).glob(OUTPUT_FOLDER.format(timestamp='*') + '/report.json')):
+        try:
+            report = json.loads(report_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for attempt in report.get('failed_attempts', []):
+            if attempt.get('outcome') == 'server_failure':
+                record_outcome(too_big, attempt['category_id'], attempt.get('name', ''), True,
+                               attempt['started_utc'])
+        for success in report.get('successful_downloads', []):
+            record_outcome(too_big, success['category_id'], '', False, None)
+    return too_big
+
+
+def save_too_big(root, too_big):
+    path = Path(root) / TOO_BIG_FILENAME
+    path.write_text(json.dumps(too_big, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def download_tree(session, tree, folder, timeout, alternative=False, cancel=None, progress=None,
+                  too_big=None, skip_too_big=True):
     """Try roots sequentially, recursively splitting server-failed categories.
 
     All successful original CSVs remain in downloads/. Attempts are logged as they
-    finish. A final report and combined CSV are produced even after Ctrl+C.
+    finish. A final report and combined CSV are produced even after Ctrl+C, or
+    after `cancel` (a threading.Event) is set; that takes effect between categories.
+    progress(fraction, text), if given, gets an estimate: each root category is an
+    equal share, and a failed category's share is split among its children.
+    too_big, if given, is the known-too-big dict (see load_too_big); it is updated
+    with this run's outcomes, and its categories are skipped unless skip_too_big is False.
     """
     downloads = folder / 'downloads'
     downloads.mkdir()
-    successes, failures, fallback_branches = [], [], []
+    successes, failures, fallback_branches, skipped = [], [], [], []
     expected_headers = None
     visited = set()
     stopped = False
     interrupted = False
+    finished = 0.0
 
-    def visit(category_id, root_id, label):
+    def report_progress(text):
+        if progress:
+            progress(min(finished, 1.0), text)
+
+    def visit(category_id, root_id, label, share):
         """Attempt this node once; only visit children when its server export fails."""
-        nonlocal expected_headers, stopped
+        nonlocal expected_headers, stopped, finished
         if stopped or category_id in visited:
+            finished += share
             return
+        if cancel is not None and cancel.is_set():
+            raise KeyboardInterrupt
         visited.add(category_id)
         node = tree[category_id]
         path = downloads / f'category_{category_id}.csv'
+        report_progress(f'Downloading {node["name"]}')
         started = time.perf_counter()
         record = {'category_id': category_id, 'root_id': root_id, 'name': node['name'],
                   'started_utc': datetime.now(timezone.utc).isoformat(),
                   'seconds': 0, 'outcome': '', 'http_status': '', 'error': '', 'file': ''}
+        if too_big is not None and skip_too_big and node['childIds'] and is_too_big(too_big, category_id):
+            failed = too_big[str(category_id)]['server_failures']
+            record.update(outcome='skipped_too_big',
+                          error=f'Server refused it in the last {failed} runs; using subcategories')
+            append_log(folder / 'attempts.csv', record)
+            skipped.append(category_id)
+            fallback_branches.append(category_id)
+            print(f'Category {category_id}: known to be too big, trying its children: {node["childIds"]}', flush=True)
+            for child_id in node['childIds']:
+                visit(child_id, root_id, label, share / len(node['childIds']))
+            return
         try:
             export(session, category_id, path, timeout, alternative)
             # A downloaded CSV stays on disk even if its schema is incompatible.
@@ -416,6 +494,8 @@ def download_tree(session, tree, folder, timeout, alternative=False):
             append_log(folder / 'attempts.csv', record)
             failures.append(dict(record))
             print(f'Category {category_id}: {record["outcome"]} after {record["seconds"]}s: {error}', flush=True)
+            if too_big is not None and kind == 'server':
+                record_outcome(too_big, category_id, node['name'], True, record['started_utc'])
 
             # Record only server failures lasting more than the configured threshold.
             if kind == 'server' and record['seconds'] > SLOW_FAILURE_SECONDS:
@@ -426,17 +506,22 @@ def download_tree(session, tree, folder, timeout, alternative=False):
                 fallback_branches.append(category_id)
                 print(f'Trying direct children of {category_id}: {node["childIds"]}', flush=True)
                 for child_id in node['childIds']:
-                    visit(child_id, root_id, label)
+                    visit(child_id, root_id, label, share / len(node['childIds']))
+                return
+            finished += share
             return
 
         # Successful parents end their branch to avoid combining them with children.
         record.update(seconds=round(time.perf_counter() - started, 3), outcome='success', file=str(path))
         append_log(folder / 'attempts.csv', record)
         successes.append({'category_id': category_id, 'root_id': root_id, 'label': label, 'file': str(path)})
+        if too_big is not None:
+            record_outcome(too_big, category_id, node['name'], False, None)
+        finished += share
 
     try:
         for root_id, label in START_CATEGORIES:
-            visit(root_id, root_id, label)
+            visit(root_id, root_id, label, 1 / len(START_CATEGORIES))
     except KeyboardInterrupt:
         interrupted = True
         print('Interrupted; saving the completed downloads and report.', flush=True)
@@ -445,6 +530,7 @@ def download_tree(session, tree, folder, timeout, alternative=False):
         unresolved = [r for r in failures if r['category_id'] not in fallback_branches]
         report = {'successful_downloads': successes, 'failed_attempts': failures,
                   'fallback_branches': fallback_branches, 'unresolved_failures': unresolved,
+                  'skipped_as_too_big': skipped,
                   'stopped_for_login_or_rate_limit': stopped, 'interrupted': interrupted,
                   'categories_not_individually_attempted': [i for i in tree if i not in visited],
                   'coverage': 'not_verified',
@@ -453,31 +539,22 @@ def download_tree(session, tree, folder, timeout, alternative=False):
         # Save the failure report before merging so it survives any merge/disk error.
         report_path = folder / 'report.json'
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        report_progress('Combining the downloaded files')
         report['combined_rows'] = combine_downloads(successes, folder / COMBINED_FILENAME)
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     return report
 
 
-def main():
+def run(username, password, timeout=TIMEOUT, alternative=False, category_map=None,
+        output_root='.', cancel=None, progress=None, retry_too_big=False):
+    """Sign in, read the hierarchy, download everything into a new run folder.
 
-    load_dotenv()
-
-    """Check setup, discover the hierarchy, and run the separate CSV downloader."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--timeout', type=float, default=TIMEOUT, help='Network inactivity timeout in seconds')
-    parser.add_argument('--alternative-units', action='store_true')
-    parser.add_argument('--category-map', type=Path,
-                        help='Optional saved category-map JSON instead of reading the live hierarchy')
-    args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error('--timeout must be positive.')
-
-    # Credentials stay in environment variables.
+    Returns (folder, report). Used by main() and by the desktop app.
+    """
     if requests is None or BeautifulSoup is None:
         raise RuntimeError(f'Missing requirements. Run:\n  "{sys.executable}" -m pip install "requests>=2.32,<3" "beautifulsoup4>=4.12,<5"')
-    username, password = os.environ.get('DEMOS_USERNAME'), os.environ.get('DEMOS_PASSWORD')
     if not username or not password:
-        raise RuntimeError('Set DEMOS_USERNAME and DEMOS_PASSWORD in your shell first.')
+        raise RuntimeError('Set DEMOS_USERNAME and DEMOS_PASSWORD first (see README.md).')
     if not START_CATEGORIES or len({i for i, _ in START_CATEGORIES}) != len(START_CATEGORIES):
         raise RuntimeError('START_CATEGORIES must contain unique category IDs.')
 
@@ -485,28 +562,50 @@ def main():
     with requests.Session() as session:
         session.headers['User-Agent'] = 'DemosRecursiveExporter/1.0'
         print('Signing in...', flush=True)
-        login(session, username, password, args.timeout)
-        if args.category_map:
-            tree = validate_tree(json.loads(args.category_map.read_text(encoding='utf-8-sig')))
+        login(session, username, password, timeout)
+        if category_map:
+            tree = validate_tree(json.loads(Path(category_map).read_text(encoding='utf-8-sig')))
         else:
-            response, _, logged_in = configurator(session, args.timeout)
+            response, _, logged_in = configurator(session, timeout)
             if not logged_in:
                 raise RuntimeError('Login expired while reading categories.')
             tree = discover_categories(response.text)
 
         # A new run folder keeps all category files, the hierarchy snapshot and reports.
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        folder = Path(OUTPUT_FOLDER.format(timestamp=stamp)).resolve()
+        folder = (Path(output_root) / OUTPUT_FOLDER.format(timestamp=stamp)).resolve()
         folder.mkdir(parents=True, exist_ok=False)
         (folder / 'category_map.json').write_text(json.dumps(list(tree.values()), ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'Saving this run to {folder}', flush=True)
-        report = download_tree(session, tree, folder, args.timeout, args.alternative_units)
+        too_big = load_too_big(output_root)
+        report = download_tree(session, tree, folder, timeout, alternative, cancel, progress,
+                               too_big, skip_too_big=not retry_too_big)
+        save_too_big(output_root, too_big)
         print(f'Finished: {len(report["successful_downloads"])} CSVs, {report["combined_rows"]:,} combined rows. See report.json.')
         if report['fallback_branches']:
             print('Coverage warning: subcategories may omit parent-only products. See fallback_branches in report.json.')
         if not report['successful_downloads']:
             print('No usable CSVs downloaded; no combined CSV was created.')
-        return 2 if (report['failed_attempts'] or report['interrupted']) else 0
+        return folder, report
+
+
+def main():
+    """Check setup, discover the hierarchy, and run the separate CSV downloader."""
+    load_dotenv()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--timeout', type=float, default=TIMEOUT, help='Network inactivity timeout in seconds')
+    parser.add_argument('--alternative-units', action='store_true')
+    parser.add_argument('--category-map', type=Path,
+                        help='Optional saved category-map JSON instead of reading the live hierarchy')
+    parser.add_argument('--retry-too-big', action='store_true',
+                        help=f'Also try categories listed in {TOO_BIG_FILENAME} instead of skipping them')
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive.')
+    _, report = run(os.environ.get('DEMOS_USERNAME'), os.environ.get('DEMOS_PASSWORD'),
+                    args.timeout, args.alternative_units, args.category_map,
+                    retry_too_big=args.retry_too_big)
+    return 2 if (report['failed_attempts'] or report['interrupted']) else 0
 
 
 if __name__ == '__main__':

@@ -6,12 +6,14 @@ Downloads the Démos price list as CSV and puts it into the `kalkulace` workbook
 
 | Path | What it is |
 |---|---|
+| `app.py` | Desktop app (Mac and Windows) for downloading and creating workbooks |
 | `download_categories.py` | Downloads Démos categories 2, 3 and 4 into one combined CSV |
 | `update_workbook.py` | Copies the empty template and fills its `produkty` tab from that CSV |
 | `excel/Example Search Enabled.xlsm` | **Empty template**: the product-search workbook with macros and formulas but no products |
 | `make_empty_template.py` | Rebuilds the empty template from a workbook that contains products |
 | `vba/` | The workbook's macros as text, for reading and reviewing changes |
 | `export_vba.py` | Re-exports `vba/` from the template after macros change in Excel |
+| `build_app.py`, `.github/workflows/build-app.yml` | Package the app as a Mac `.app` and Windows `.exe` |
 | `DEMOS_EXPORT_CONTEXT.md` | Notes on how the Démos website's export works |
 
 Downloaded CSVs (`Demos_recursive_*/`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
@@ -25,6 +27,7 @@ python3 -m venv venv
 source venv/bin/activate              # Windows: venv\Scripts\activate
 python -m pip install -r requirements.txt -r requirements-dev.txt
 python -m unittest discover -s .      # offline checks, no account needed
+python app.py                         # the desktop app
 ```
 
 Put your Démos login in a file named `.env` in this folder. It is ignored by git, and the script never prints it:
@@ -33,6 +36,40 @@ Put your Démos login in a file named `.env` in this folder. It is ignored by gi
 DEMOS_USERNAME=your-username
 DEMOS_PASSWORD=your-password
 ```
+
+## Desktop app
+
+```sh
+python app.py          # add --dev for developer mode
+```
+
+The window has three steps:
+
+1. **Price list from Démos**: when the latest download ran and how many rows it has, with a warning if categories failed. **Download new price list** runs `download_categories.py`, showing an approximate percentage and the elapsed time. **Stop download** stops at once; a request already sent to Démos finishes in the background and everything downloaded so far is kept. The first download asks for the Démos login and saves it to `.env`; change it under Account → Change Démos login.
+2. **Excel template**: which template is used and whether it is usable (empty, macros included).
+3. **Workbook with products**: **Create workbook** fills a copy of the template from the latest download and offers to open it in Excel. Recent workbooks are listed below.
+
+**Developer mode** (View → Developer mode, or `--dev`) adds the details log and:
+
+- a table of every download run; select one to build from it instead of the latest
+- download options: timeout, alternative units, reuse a run's category map (skips reading the category tree), retry too-big categories
+- choosing any template or CSV file, opening a run's `report.json`
+- **Make empty template…**, **Export VBA to vba/** and **Run tests**
+
+Run from the repo, the app keeps downloads and workbooks in the repo folder, as the scripts do. The packaged app keeps them in `Documents/Urban Uhlir`, together with its `.env`.
+
+On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
+
+### Packaged app
+
+The **Build app** GitHub Action builds the app for both systems on every pull request, and on request: **Actions** tab → **Build app** → **Run workflow**. When it finishes, download `Demos-Katalog-mac` or `Demos-Katalog-windows` from the run's **Artifacts** section. Pushing a tag such as `v1.0` also attaches both zips to a GitHub release.
+
+To build locally instead: `python build_app.py` (output in `dist/`). It only builds for the system you run it on.
+
+The app is not code-signed, so the first launch needs one extra step:
+
+- **Mac:** right-click the app → **Open** → **Open**. macOS may also ask once to allow access to the Documents folder.
+- **Windows:** unzip, open the `Demos Katalog` folder and run `Demos Katalog.exe`. If SmartScreen appears, click **More info** → **Run anyway**.
 
 ## Typical update
 
@@ -149,6 +186,8 @@ git pull
 ## Downloader details
 
 `download_categories.py` is standalone: it has its own login, export and CSV-reading code. Run it with `python download_categories.py`. It starts with IDs **2, 3, and 4**, one at a time. If an export receives an HTTP **5xx server error** (including 504), or the explicit export-selection-limit rejection, it tries each direct child sequentially. Failed children are split again until a download succeeds or there are no children left. A successful parent ends that branch. Failed leaves are reported and the remaining categories continue.
+
+**Categories that are too big.** The Démos server refuses some large categories (HTTP 504 after about 30 seconds). A category refused in 2 runs in a row is remembered in `known_too_big.json` (next to the run folders) and skipped straight to its subcategories, saving that wait. Skipped categories are listed as `skipped_as_too_big` in `report.json` and also count as fallback branches, since a parent can contain products none of its subcategories have. A successful download forgets a category, and remembered ones are tried again after 30 days. Use `--retry-too-big` (or the developer-mode option) to try them now. On first use, the list is learned from the earlier runs' reports.
 
 Settings at the top include starting IDs/labels, the Category column name, output folder name, timeout, and the slow-failure threshold. `--alternative-units` and `--timeout 600` are available.
 

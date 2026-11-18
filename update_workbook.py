@@ -243,8 +243,13 @@ def recalculate_on_open(xml):
     return xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>')
 
 
-def update_workbook(template, csv_path, destination):
-    """Write a filled copy of template to destination and return a short summary."""
+def update_workbook(template, csv_path, destination, progress=None):
+    """Write a filled copy of template to destination and return a short summary.
+
+    progress(fraction, text), if given, is called as each stage starts.
+    """
+    progress = progress or (lambda fraction, text: None)
+    progress(0.0, 'Reading the CSV')
     rows = read_combined_csv(csv_path)
     data, categories = catalog_rows(rows)
     if len(data) + 1 > 100001:
@@ -253,6 +258,7 @@ def update_workbook(template, csv_path, destination):
     with ZipFile(template) as original:
         if any(n.startswith('_xmlsignatures/') for n in original.namelist()):
             raise RuntimeError('A digitally signed workbook cannot be modified safely.')
+        progress(0.3, 'Filling the produkty tab')
         strings = shared_strings(original)
         catalog_part = sheet_part(original, CATALOG_SHEET)
         list_part = sheet_part(original, CATEGORY_LIST_SHEET)
@@ -267,6 +273,7 @@ def update_workbook(template, csv_path, destination):
             ET.fromstring(xml)  # Catch malformed XML before saving the copy.
 
         # Stage the archive first. A failed export must not leave a partial workbook.
+        progress(0.6, 'Saving the workbook')
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile() as staged:
             with ZipFile(staged, 'w', ZIP_DEFLATED) as updated:
@@ -278,6 +285,25 @@ def update_workbook(template, csv_path, destination):
             with destination.open('xb') as handle:
                 shutil.copyfileobj(staged, handle)
     return len(data), len(rows) - 1 - len(data), categories, added
+
+
+def default_output(template, folder='.'):
+    """Where a new filled copy goes: OUTPUT_FILENAME, relative to folder."""
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    return Path(folder) / OUTPUT_FILENAME.format(workbook=Path(template).stem, timestamp=stamp,
+                                                 extension=Path(template).suffix)
+
+
+def catalog_is_empty(template):
+    """True when the workbook's produkty tab has no products below its headers."""
+    with ZipFile(template) as book:
+        xml = book.read(sheet_part(book, CATALOG_SHEET)).decode('utf-8')
+    for row in sheet_rows(xml)[1]:
+        if row_number(row) > 1 and any(
+                column_index(re.search(r'\br="([A-Z]+)', c)[1]) <= CATALOG_COLUMNS and re.search(r'<v>|<is>', c)
+                for c in row_cells(row)):
+            return False
+    return True
 
 
 def parse_arguments():
@@ -294,9 +320,7 @@ def main():
     args = parse_arguments()
     if not args.template.is_file() or args.template.suffix.lower() not in ('.xlsx', '.xlsm'):
         raise RuntimeError(f'Template not found or not .xlsx/.xlsm: {args.template}')
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    output = args.output or Path(OUTPUT_FILENAME.format(
-        workbook=args.template.stem, timestamp=stamp, extension=args.template.suffix))
+    output = args.output or default_output(args.template)
     if output.suffix.lower() != args.template.suffix.lower():
         raise RuntimeError('The output must keep the template extension, or macros are lost.')
     if output.exists():
