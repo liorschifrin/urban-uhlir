@@ -120,7 +120,7 @@ def cell_xml(reference, value, style):
 
 
 def read_combined_csv(path):
-    """Read a combined CSV from export_demos.py or download_categories.py."""
+    """Read the combined CSV written by download_categories.py."""
     with open(path, encoding='utf-8-sig', newline='') as handle:
         rows = [row for row in csv.reader(handle, strict=True) if any(v.strip() for v in row)]
     if len(rows) < 2:
@@ -282,7 +282,7 @@ def update_workbook(template, csv_path, destination):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('csv', type=Path, help='Combined CSV (combined.csv or Demos_combined_*.csv)')
+    parser.add_argument('csv', type=Path, help='Combined CSV from download_categories.py')
     parser.add_argument('--template', type=Path, default=TEMPLATE,
                         help=f'Workbook to copy (default: {TEMPLATE.name} in excel/)')
     parser.add_argument('--output', type=Path,
