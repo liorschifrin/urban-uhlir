@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Copy the product-search workbook and replace its produkty tab with a combined CSV.
+
+The template is never modified. Only the produkty rows, the category list on
+nastavení and a recalculate-on-open flag change; macros, formulas, formatting,
+validation and other sheets are copied unchanged.
+"""
+import argparse
+import csv
+import posixpath
+import re
+import shutil
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+from xml.sax.saxutils import escape
+from zipfile import ZipFile, ZIP_DEFLATED
+
+# --------------------------- EDIT THESE SETTINGS ---------------------------
+TEMPLATE = Path(__file__).resolve().with_name('excel') / 'Example Search Enabled.xlsm'
+OUTPUT_FILENAME = 'output/{workbook}_{timestamp}{extension}'  # Relative to the current folder.
+CATALOG_SHEET = 'produkty'
+CATEGORY_LIST_SHEET = 'nastavení'
+CATEGORY_LIST_FIRST_ROW = 3   # nastavení!A2 holds "Vše"; real categories start below it.
+CATEGORY_LIST_LAST_ROW = 60   # The kalkulace dropdown reads nastavení!A2:A60.
+CATALOG_COLUMNS = 13          # produkty A..M: Kategorie + the first 12 CSV columns.
+CODE_COLUMN, NAME_COLUMN = 4, 5  # produkty D (Cislo_zbozi2) and E (Nazev_sortimentu).
+# The CSV's Category labels written into produkty column A. Unlisted labels are kept as-is.
+CATEGORY_NAMES = {
+    'Category 2': 'Kování a doplňkový materiál',
+    'Category 3': 'Plošné materiály',
+    'Category 4': 'Hrany, lišty a lepidla',
+}
+# ---------------------------------------------------------------------------
+
+NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+INTEGER = re.compile(r'-?(0|[1-9]\d{0,14})')  # Same values the template stores as numbers.
+BAD_CHARACTERS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]')
+
+
+def excel_column(index):
+    """Convert a one-based column number into an Excel letter, e.g. 28 -> AB."""
+    name = ''
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def column_index(reference):
+    """Convert a cell reference such as P12 into its one-based column number."""
+    index = 0
+    for letter in re.match(r'[A-Z]+', reference)[0]:
+        index = index * 26 + ord(letter) - 64
+    return index
+
+
+def sheet_part(book, name):
+    """Find a worksheet's XML file by following the workbook relationships."""
+    sheets = ET.fromstring(book.read('xl/workbook.xml')).find(f'{{{NS}}}sheets')
+    sheet = next((s for s in sheets if s.get('name') == name), None)
+    if sheet is None:
+        raise RuntimeError(f'The workbook has no "{name}" sheet.')
+    rid = sheet.get(f'{{{REL}}}id')
+    relationship = next(r for r in ET.fromstring(book.read('xl/_rels/workbook.xml.rels'))
+                        if r.get('Id') == rid)
+    target = relationship.get('Target')
+    return posixpath.normpath(target.lstrip('/') if target.startswith('/') else 'xl/' + target)
+
+
+def shared_strings(book):
+    """Read the shared string table used by cells with t="s"."""
+    if 'xl/sharedStrings.xml' not in book.namelist():
+        return []
+    root = ET.fromstring(book.read('xl/sharedStrings.xml'))
+    return [''.join(t.text or '' for t in item.iter(f'{{{NS}}}t')) for item in root]
+
+
+def parse_cell(cell_xml):
+    """Parse one <c> element cut out of a worksheet (it lacks the namespace declaration)."""
+    return ET.fromstring(cell_xml.replace('<c ', f'<c xmlns="{NS}" ', 1))
+
+
+def cell_text(cell, strings):
+    """Return a cell's displayed text, or '' for empty and formula cells."""
+    value = cell.find(f'{{{NS}}}v')
+    if cell.get('t') == 'inlineStr':
+        return ''.join(t.text or '' for t in cell.iter(f'{{{NS}}}t'))
+    if value is None or cell.find(f'{{{NS}}}f') is not None:
+        return ''
+    return strings[int(value.text)] if cell.get('t') == 's' else value.text or ''
+
+
+def sheet_rows(xml):
+    """Split a worksheet into the text before, inside and after <sheetData>."""
+    match = re.search(r'<sheetData(?:\s[^>]*)?>(.*?)</sheetData>|<sheetData\s*/>', xml, re.S)
+    if match is None:
+        raise RuntimeError('Unsupported worksheet XML layout.')
+    rows = re.findall(r'<row\b[^>]*?(?:/>|>.*?</row>)', match[1] or '', re.S)
+    return xml[:match.start()], rows, xml[match.end():]
+
+
+def row_number(row_xml):
+    return int(re.search(r'\br="(\d+)"', row_xml)[1])
+
+
+def row_cells(row_xml):
+    return re.findall(r'<c\b[^>]*?(?:/>|>.*?</c>)', row_xml, re.S)
+
+
+def cell_xml(reference, value, style):
+    """Write integers as numbers and everything else as text, like the template."""
+    if INTEGER.fullmatch(value):
+        return f'<c r="{reference}"{style}><v>{value}</v></c>'
+    return (f'<c r="{reference}"{style} t="inlineStr"><is>'
+            f'<t xml:space="preserve">{escape(value)}</t></is></c>')
+
+
+def read_combined_csv(path):
+    """Read a combined CSV from export_demos.py or download_categories.py."""
+    with open(path, encoding='utf-8-sig', newline='') as handle:
+        rows = [row for row in csv.reader(handle, strict=True) if any(v.strip() for v in row)]
+    if len(rows) < 2:
+        raise RuntimeError(f'{path} has no data rows.')
+    if any(len(row) != len(rows[0]) for row in rows):
+        raise RuntimeError(f'{path} has rows with different column counts.')
+    if len(rows[0]) < CATALOG_COLUMNS:
+        raise RuntimeError(f'{path} needs at least {CATALOG_COLUMNS} columns.')
+    for row in rows:
+        for value in row[:CATALOG_COLUMNS]:
+            if len(value) > 32767 or BAD_CHARACTERS.search(value):
+                raise RuntimeError('The CSV contains text Excel cannot store.')
+    return rows
+
+
+def catalog_rows(rows):
+    """Keep produkty's columns, drop repeats, rename categories and group by category.
+
+    Démos lists a product once per catalogue group and bundle item, so the same
+    code and name can appear on many rows. Only the first is kept. Products that
+    share a name but have different codes are all kept: either may be current.
+    The workbook's produkty!P2 check expects each category in one contiguous block.
+    """
+    data, seen = [], set()
+    for row in rows[1:]:
+        key = (row[CODE_COLUMN - 1].strip(), row[NAME_COLUMN - 1].strip())
+        if key not in seen:
+            seen.add(key)
+            data.append([CATEGORY_NAMES.get(row[0], row[0]), *row[1:CATALOG_COLUMNS]])
+    order = {}
+    for row in data:
+        order.setdefault(row[0], len(order))
+    data.sort(key=lambda row: order[row[0]])  # Stable: original order within each category.
+    return data, list(order)
+
+
+def replace_catalog(xml, strings, csv_headers, data):
+    """Rebuild produkty rows 2+, keeping row 1 and the status cells beyond column M."""
+    before, rows, after = sheet_rows(xml)
+    header = next((r for r in rows if row_number(r) == 1), None)
+    if header is None:
+        raise RuntimeError(f'{CATALOG_SHEET} is missing its header row.')
+    headers = [cell_text(parse_cell(c), strings) for c in row_cells(header)
+               if column_index(re.search(r'\br="([A-Z]+)', c)[1]) <= CATALOG_COLUMNS]
+    if headers[1:] != csv_headers[1:CATALOG_COLUMNS]:
+        raise RuntimeError(f'CSV columns B..M do not match {CATALOG_SHEET}: '
+                           f'{csv_headers[1:CATALOG_COLUMNS]} vs {headers[1:]}')
+
+    # Template styles per column, and cells to the right of the data (O2, P2, ...).
+    styles, extras = {}, {}
+    for row in rows:
+        number = row_number(row)
+        for cell in row_cells(row) if number > 1 else ():
+            column = column_index(re.search(r'\br="([A-Z]+)', cell)[1])
+            if column > CATALOG_COLUMNS:
+                extras.setdefault(number, []).append(cell)
+            elif re.search(r'<v>|<is>', cell):
+                raise RuntimeError(f'The template\'s {CATALOG_SHEET} tab already contains products. '
+                                   'Use the empty template in excel/, or make one with '
+                                   'make_empty_template.py.')
+            elif number == 2:
+                style = re.search(r'\ss="\d+"', cell)
+                styles[column] = style[0] if style else ''
+
+    out = [header]
+    last = max([len(data) + 1, *extras])
+    for number in range(2, last + 1):
+        values = data[number - 2] if number - 2 < len(data) else []
+        cells = [cell_xml(f'{excel_column(col)}{number}', value, styles.get(col, ''))
+                 for col, value in enumerate(values, 1) if value != '']
+        cells += extras.get(number, [])
+        if cells:
+            out.append(f'<row r="{number}">' + ''.join(cells) + '</row>')
+    width = max(CATALOG_COLUMNS, *(column_index(re.search(r'\br="([A-Z]+)', c)[1])
+                                   for c in row_cells(header)))
+    before = re.sub(r'<dimension\b[^>]*/>', f'<dimension ref="A1:{excel_column(width)}{last}"/>',
+                    before, count=1)
+    return before + '<sheetData>' + ''.join(out) + '</sheetData>' + after
+
+
+def add_categories(xml, strings, categories):
+    """Append categories missing from nastavení's dropdown list, below the last entry."""
+    before, rows, after = sheet_rows(xml)
+    by_number = {row_number(r): r for r in rows}
+    existing, last_used = set(), CATEGORY_LIST_FIRST_ROW - 1
+    # Start one row early so the "Vše" entry is never added again as a category.
+    for number in range(CATEGORY_LIST_FIRST_ROW - 1, CATEGORY_LIST_LAST_ROW + 1):
+        cell = re.search(rf'<c\b[^>]*\br="A{number}"[^>]*?(?:/>|>.*?</c>)', by_number.get(number, ''), re.S)
+        text = cell_text(parse_cell(cell[0]), strings) if cell else ''
+        if text.strip():
+            existing.add(text.strip())
+            last_used = max(last_used, number)
+    missing = [c for c in categories if c not in existing]
+    if last_used + len(missing) > CATEGORY_LIST_LAST_ROW:
+        raise RuntimeError(f'Not enough room in {CATEGORY_LIST_SHEET}!A{CATEGORY_LIST_FIRST_ROW}:'
+                           f'A{CATEGORY_LIST_LAST_ROW} for categories {missing}.')
+
+    for number, category in enumerate(missing, last_used + 1):
+        row = by_number.get(number, f'<row r="{number}"></row>')
+        old = re.search(rf'<c\b[^>]*\br="A{number}"[^>]*?(?:/>|>.*?</c>)', row, re.S)
+        style = re.search(r'\ss="\d+"', old[0]) if old else None
+        new = (f'<c r="A{number}"{style[0] if style else ""} t="inlineStr"><is>'
+               f'<t xml:space="preserve">{escape(category)}</t></is></c>')
+        if old:
+            row = row[:old.start()] + new + row[old.end():]
+        elif row.endswith('/>'):
+            row = row[:-2] + '>' + new + '</row>'
+        else:
+            row = re.sub(r'(<row\b[^>]*>)', lambda m: m[1] + new, row, count=1)  # Column A comes first.
+        by_number[number] = row
+    rows = [by_number[n] for n in sorted(by_number)]
+    return before + '<sheetData>' + ''.join(rows) + '</sheetData>' + after, missing
+
+
+def recalculate_on_open(xml):
+    """Ask Excel to recalculate every formula when the copy is first opened."""
+    if re.search(r'<calcPr\b', xml):
+        xml = re.sub(r'\sfullCalcOnLoad="[^"]*"', '', xml)
+        return re.sub(r'<calcPr\b', '<calcPr fullCalcOnLoad="1"', xml, count=1)
+    return xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>')
+
+
+def update_workbook(template, csv_path, destination):
+    """Write a filled copy of template to destination and return a short summary."""
+    rows = read_combined_csv(csv_path)
+    data, categories = catalog_rows(rows)
+    if len(data) + 1 > 100001:
+        raise RuntimeError('produkty formulas only cover rows 2..100001.')
+
+    with ZipFile(template) as original:
+        if any(n.startswith('_xmlsignatures/') for n in original.namelist()):
+            raise RuntimeError('A digitally signed workbook cannot be modified safely.')
+        strings = shared_strings(original)
+        catalog_part = sheet_part(original, CATALOG_SHEET)
+        list_part = sheet_part(original, CATEGORY_LIST_SHEET)
+        changed = {
+            catalog_part: replace_catalog(original.read(catalog_part).decode('utf-8'),
+                                          strings, rows[0], data),
+            'xl/workbook.xml': recalculate_on_open(original.read('xl/workbook.xml').decode('utf-8')),
+        }
+        changed[list_part], added = add_categories(original.read(list_part).decode('utf-8'),
+                                                   strings, categories)
+        for xml in changed.values():
+            ET.fromstring(xml)  # Catch malformed XML before saving the copy.
+
+        # Stage the archive first. A failed export must not leave a partial workbook.
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile() as staged:
+            with ZipFile(staged, 'w', ZIP_DEFLATED) as updated:
+                updated.comment = original.comment
+                for item in original.infolist():
+                    content = changed.get(item.filename)
+                    updated.writestr(item, content.encode('utf-8') if content else original.read(item.filename))
+            staged.seek(0)
+            with destination.open('xb') as handle:
+                shutil.copyfileobj(staged, handle)
+    return len(data), len(rows) - 1 - len(data), categories, added
+
+
+def parse_arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('csv', type=Path, help='Combined CSV (combined.csv or Demos_combined_*.csv)')
+    parser.add_argument('--template', type=Path, default=TEMPLATE,
+                        help=f'Workbook to copy (default: {TEMPLATE.name} in excel/)')
+    parser.add_argument('--output', type=Path,
+                        help='Output workbook path (default: OUTPUT_FILENAME in the current folder)')
+    return parser.parse_args()
+
+
+def main():
+    args = parse_arguments()
+    if not args.template.is_file() or args.template.suffix.lower() not in ('.xlsx', '.xlsm'):
+        raise RuntimeError(f'Template not found or not .xlsx/.xlsm: {args.template}')
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    output = args.output or Path(OUTPUT_FILENAME.format(
+        workbook=args.template.stem, timestamp=stamp, extension=args.template.suffix))
+    if output.suffix.lower() != args.template.suffix.lower():
+        raise RuntimeError('The output must keep the template extension, or macros are lost.')
+    if output.exists():
+        raise RuntimeError(f'Output already exists: {output}')
+    count, repeats, categories, added = update_workbook(args.template, args.csv, output)
+    print(f'Wrote {count:,} products in {len(categories)} categories '
+          f'({repeats:,} repeated rows skipped): {output.resolve()}')
+    if added:
+        print(f'Added to {CATEGORY_LIST_SHEET} dropdown list: {", ".join(added)}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print(f'Error: {error}', file=sys.stderr)
+        sys.exit(1)

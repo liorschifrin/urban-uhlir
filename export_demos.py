@@ -1,22 +1,44 @@
 #!/usr/bin/env python3
-"""Attempt Demos form login and export categories 2, 3 and 4 to a combined CSV and Excel Data sheet."""
+"""Download configured Démos categories to one CSV; optionally fill an Excel template."""
 import argparse
 import csv
 import io
 import tempfile
+import shutil
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
-import getpass
 import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
+import posixpath
+from concurrent.futures import ThreadPoolExecutor
 
-import requests
-from bs4 import BeautifulSoup
+# Missing packages are reported by main(), so --help still works without them.
+try:
+    import requests
+    from bs4 import BeautifulSoup
+except ImportError:
+    requests = None
+    BeautifulSoup = None
+
+# --------------------------- EDIT THESE SETTINGS ---------------------------
+# Each pair contains a Démos category ID and the label written into the CSV.
+CATEGORIES = [
+    (2, 'Category 2'),
+    (3, 'Category 3'),
+    (4, 'Category 4'),
+]
+CATEGORY_COLUMN = 'Category'
+DATA_SHEET = 'Data'
+# Files are saved in the shell's current folder. {timestamp} prevents collisions.
+CSV_FILENAME = 'Demos_combined_{timestamp}.csv'
+EXCEL_FILENAME = '{workbook}_with_Data_{timestamp}{extension}'
+NETWORK_TIMEOUT = 3600  # Seconds of inactivity, not a total run time limit.
+# --------------------------------------------------------------------------
 
 BASE = 'https://www.demos24plus.com'
 CONFIG = BASE + '/price-list-configuration/'
@@ -24,11 +46,13 @@ PREFIX = 'price_list_config_form'
 
 
 def checked(response):
+    """Stop on an HTTP error; otherwise return the response for further reading."""
     response.raise_for_status()
     return response
 
 
 def same_site(url):
+    """Check the login destination before sending account credentials."""
     parsed = urlparse(url)
     if parsed.scheme != 'https' or parsed.netloc != 'www.demos24plus.com':
         raise RuntimeError('Unexpected form destination; credentials were not submitted.')
@@ -36,6 +60,7 @@ def same_site(url):
 
 
 def configurator(session, timeout):
+    """Read the export form and report whether category controls are accessible."""
     response = checked(session.get(CONFIG, timeout=timeout))
     soup = BeautifulSoup(response.text, 'html.parser')
     control = soup.find('input', attrs={'name': re.compile(
@@ -44,6 +69,8 @@ def configurator(session, timeout):
 
 
 def login(session, username, password, timeout):
+    """Sign in using the website's form and verify access to category exports."""
+    # First check whether this session already has access to the export form.
     page, soup, logged_in = configurator(session, timeout)
     if logged_in:
         return
@@ -61,6 +88,7 @@ def login(session, username, password, timeout):
             f'path: {urlparse(page.url).path}; title: {title}. '
             'The Python response may differ from the browser page.'
         )
+    # Identify the password and username fields in the returned login form.
     password_input = form.find('input', attrs={'name': 'front_login_form[password]'})
     if password_input is None:
         password_input = form.find('input', attrs={'type': 'password'})
@@ -69,6 +97,7 @@ def login(session, username, password, timeout):
     if form.get('method', 'get').lower() != 'post':
         raise RuntimeError('Login form is not POST; stopped before submitting credentials.')
 
+    # Keep hidden form fields (including security tokens), then add credentials.
     fields = {i['name']: i.get('value', '') for i in form.find_all('input')
               if i.get('name') and i.get('type', '').lower() == 'hidden'}
     candidates = [i for i in form.find_all('input')
@@ -98,6 +127,8 @@ def login(session, username, password, timeout):
 
 
 def export(session, category_id, output, timeout, alternative):
+    """Generate one category on Démos and save its CSV to a temporary file."""
+    # Obtain a fresh security token for this category's export request.
     _, soup, logged_in = configurator(session, timeout)
     if not logged_in:
         raise RuntimeError('Configurator is inaccessible after login.')
@@ -114,6 +145,7 @@ def export(session, category_id, output, timeout, alternative):
         f'{PREFIX}[brandNamesSeparatedByComma]': '',
         f'{PREFIX}[_token]': token.get('value', ''),
     }
+    # Ask Démos to generate the selected category using the chosen export settings.
     print(f'Generating category {category_id}…', flush=True)
     response = checked(session.post(CONFIG, data=fields, timeout=timeout,
                        headers={'X-Requested-With': 'XMLHttpRequest',
@@ -127,6 +159,7 @@ def export(session, category_id, output, timeout, alternative):
         raise RuntimeError('Generation returned HTML instead of JSON; login or form token may need browser handling.')
     if not isinstance(result, dict) or not result.get('keyOfFile'):
         raise RuntimeError('Generation did not return a file key.')
+    # Download the generated file only after the server returns a file key.
     download = checked(session.get(BASE + '/price-list-configuration-filter/download-file',
                        params={'keyOfFile': result['keyOfFile'], 'format': 'csv',
                                'contentType': 'text/csv'}, timeout=timeout))
@@ -134,14 +167,16 @@ def export(session, category_id, output, timeout, alternative):
         raise RuntimeError('Download was not CSV; file was not saved.')
     if not download.content:
         raise RuntimeError('Download was empty.')
+    # Keep each category in temporary storage until all downloads are validated.
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('xb') as file:
         file.write(download.content)
-    print(f'Saved {output.resolve()} ({len(download.content):,} bytes)')
+    print(f'Downloaded category {category_id} ({len(download.content):,} bytes)', flush=True)
 
 
 def read_csv(path):
     """Decode common Démos CSV encodings without silently losing characters."""
+    # Prefer UTF-8; older Czech exports may use Windows-1250 instead.
     raw = path.read_bytes()
     for encoding in ('utf-8-sig', 'cp1250'):
         try:
@@ -151,140 +186,272 @@ def read_csv(path):
             continue
     else:
         raise RuntimeError(f'Cannot decode {path.name}.')
+    # Detect separators while letting the CSV reader handle quotes and newlines.
     try:
         dialect = csv.Sniffer().sniff(text[:65536], delimiters=';,\t')
     except csv.Error:
         dialect = csv.excel
-    rows = list(csv.reader(io.StringIO(text, newline=''), dialect))
+    # Sniffer can miss escaped quotes in its sample. Démos uses standard
+    # doubled quotes, including in product names containing commas.
+    rows = list(csv.reader(io.StringIO(text, newline=''), dialect,
+                           doublequote=True, strict=True))
     rows = [row for row in rows if any(value.strip() for value in row)]
     if not rows or not rows[0] or len(set(rows[0])) != len(rows[0]):
         raise RuntimeError(f'Missing or duplicate CSV headers in {path.name}.')
-    if 'Category' in rows[0]:
+    # Reject malformed rows so values cannot slip into the wrong columns.
+    if CATEGORY_COLUMN in rows[0]:
         raise RuntimeError('Source already contains a Category column.')
     if any(len(row) != len(rows[0]) for row in rows[1:]):
         raise RuntimeError(f'Inconsistent column counts in {path.name}.')
     return rows
 
 
-def combine_csv(files, output):
-    combined = []
+def download_category(category_id, cookies, headers, folder, timeout, alternative):
+    """Download one category with its own HTTP session, safe for concurrent use."""
+    # Separate sessions avoid sharing mutable HTTP connection/cookie state.
+    with requests.Session() as session:
+        session.headers.update(headers)
+        session.cookies.update(cookies)
+        path = folder / f'category_{category_id}.csv'
+        export(session, category_id, path, timeout, alternative)
+        return path
+
+
+def download_categories(username, password, folder, timeout, alternative):
+    """Log in once, then download configured categories concurrently in list order."""
+    # Reuse authenticated cookies, but never share a live Session across threads.
+    with requests.Session() as session:
+        session.headers['User-Agent'] = 'DemosCategoryExporter/3.0'
+        print('Signing in...', flush=True)
+        login(session, username, password, timeout)
+        cookies = session.cookies.copy()
+        headers = dict(session.headers)
+
+    # All requests start together; collecting in list order keeps output predictable.
+    print(f'Downloading {len(CATEGORIES)} categories concurrently...', flush=True)
+    with ThreadPoolExecutor(max_workers=len(CATEGORIES)) as pool:
+        jobs = [pool.submit(download_category, category_id, cookies, headers,
+                            folder, timeout, alternative)
+                for category_id, _ in CATEGORIES]
+        return [(label, job.result()) for (_, label), job in zip(CATEGORIES, jobs)]
+
+
+def combine_categories(files):
+    """Validate matching CSV headers and prepend each category's configured label."""
     headers = None
-    for category_id, path in files:
+    combined = []
+    # Check each source's structure before adding its rows to the combined result.
+    for label, path in files:
         rows = read_csv(path)
         if headers is None:
             headers = rows[0]
         elif rows[0] != headers:
-            raise RuntimeError('Category CSV headers differ; stopped to prevent misaligned data.')
-        combined.extend([[f'Category {category_id}', *row] for row in rows[1:]])
-    rows = [['Category', *headers], *combined]
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open('x', encoding='utf-8-sig', newline='') as handle:
+            raise RuntimeError('Category CSV headers differ; no combined file was saved.')
+        combined.extend([[label, *row] for row in rows[1:]])
+    return [[CATEGORY_COLUMN, *headers], *combined]
+
+
+def save_csv(rows, destination):
+    """Save one combined UTF-8 CSV without overwriting an existing file."""
+    # The UTF-8 marker helps Windows Excel recognize Czech characters correctly.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open('x', encoding='utf-8-sig', newline='') as handle:
         csv.writer(handle).writerows(rows)
-    return rows
 
 
-def add_data_sheet(source, destination, rows):
-    """Add one OOXML part, preserving existing worksheet/format/validation bytes."""
+def excel_column(index):
+    """Convert a one-based column number into an Excel letter, e.g. 28 -> AB."""
+    name = ''
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def data_sheet_part(book):
+    """Locate the existing Data worksheet inside an .xlsx or .xlsm archive."""
     ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
     relns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    # Follow the workbook's relationship rather than guessing a sheet filename.
+    root = ET.fromstring(book.read('xl/workbook.xml'))
+    sheets = root.find(f'{{{ns}}}sheets')
+    sheet = next((s for s in sheets if s.get('name', '').casefold() == DATA_SHEET.casefold()), None)
+    if sheet is None:
+        raise RuntimeError(f'Add a worksheet named "{DATA_SHEET}" with CSV headers in row 1 first.')
+    rid = sheet.get(f'{{{relns}}}id')
+    relationships = ET.fromstring(book.read('xl/_rels/workbook.xml.rels'))
+    relationship = next(r for r in relationships if r.get('Id') == rid)
+    if relationship.get('TargetMode') == 'External':
+        raise RuntimeError('The Data worksheet must be inside the supplied workbook.')
+    target = relationship.get('Target')
+    return posixpath.normpath(target.lstrip('/') if target.startswith('/') else 'xl/' + target)
+
+
+def template_headers(book, part):
+    """Read Data's first-row headers and verify that the template has no data yet."""
+    ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    root = ET.fromstring(book.read(part))
+    # Excel can store text directly in a cell or in a shared strings lookup file.
+    strings = []
+    if 'xl/sharedStrings.xml' in book.namelist():
+        shared = ET.fromstring(book.read('xl/sharedStrings.xml'))
+        strings = [''.join(t.text or '' for t in item.iter(ns + 't')) for item in shared]
+    values = {}
+    for row in root.findall(f'{ns}sheetData/{ns}row'):
+        for cell in row.findall(ns + 'c'):
+            value = cell.find(ns + 'v')
+            inline = cell.find(ns + 'is')
+            formula = cell.find(ns + 'f')
+            if formula is not None:
+                raise RuntimeError('Data must be a headers-only template, without formulas.')
+            if value is None and inline is None:
+                continue  # Empty cells with formatting are fine.
+            if row.get('r') != '1':
+                raise RuntimeError('Data already contains values below its headers. Use the empty template.')
+            text = value.text or '' if value is not None else ''.join(t.text or '' for t in inline.iter(ns + 't'))
+            if cell.get('t') == 's':
+                text = strings[int(text)]
+            values[cell.get('r')] = text
+    # Header positions matter: A1 must be the configured category column.
+    headers = [values.get(f'{excel_column(i)}1', '') for i in range(1, len(values) + 1)]
+    if not headers or any(not h for h in headers):
+        raise RuntimeError('Data needs contiguous, nonempty headers starting at A1.')
+    if root.find(ns + 'tableParts') is not None or root.find(ns + 'mergeCells') is not None:
+        raise RuntimeError('Use ordinary unmerged cells on Data, rather than an Excel Table.')
+    return headers
+
+
+def fill_data_sheet(source, destination, rows):
+    """Fill an existing headers-only Data tab in a new copy, preserving other parts.
+
+    Only Data's cell area and dimension are updated. Existing headers, workbook
+    names, macros, other sheets, formatting and validation are copied unchanged.
+    Values are text, preserving product codes and leading zeros.
+    """
+    # Validate Excel limits and characters before creating the output file.
     if len(rows) > 1048576 or max(map(len, rows)) > 16384:
         raise RuntimeError('Combined data exceeds Excel worksheet limits.')
+    for row in rows:
+        for value in row:
+            if len(value) > 32767 or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]', value):
+                raise RuntimeError('CSV contains text Excel cannot store.')
+
     with ZipFile(source) as original:
-        if any(n.startswith('_xmlsignatures/') for n in original.namelist()):
-            raise RuntimeError('Workbook is digitally signed; adding a sheet would invalidate its signature.')
-        workbook = original.read('xl/workbook.xml').decode('utf-8')
-        root = ET.fromstring(workbook)
-        sheets = root.find(f'{{{ns}}}sheets')
-        if any(s.attrib['name'].casefold() == 'data' for s in sheets):
-            raise RuntimeError('Workbook already has a Data sheet; choose a source without one.')
-        sheet_id = max(int(s.attrib['sheetId']) for s in sheets) + 1
-        rels = original.read('xl/_rels/workbook.xml.rels').decode('utf-8')
-        used_ids = {r.attrib['Id'] for r in ET.fromstring(rels)}
-        i = 1
-        while f'rId{i}' in used_ids:
-            i += 1
-        rid = f'rId{i}'
-        part = f'xl/worksheets/demos_data_{sheet_id}.xml'
-        while part in original.namelist():
-            sheet_id += 1
-            part = f'xl/worksheets/demos_data_{sheet_id}.xml'
-        # Existing sheet-scoped names and view indices must still refer to the same sheets.
-        workbook = re.sub(r'localSheetId="(\d+)"', lambda m: f'localSheetId="{int(m[1]) + 1}"', workbook)
-        workbook = re.sub(r'(activeTab|firstSheet)="(\d+)"', lambda m: f'{m[1]}="{int(m[2]) + 1}"', workbook)
-        workbook = workbook.replace('<sheets>', f'<sheets><sheet name="Data" sheetId="{sheet_id}" r:id="{rid}"/>', 1)
-        rels = rels.replace('</Relationships>', f'<Relationship Id="{rid}" Type="{relns}/worksheet" Target="{part[3:]}"/></Relationships>')
-        types = original.read('[Content_Types].xml').decode('utf-8')
-        types = types.replace('</Types>', f'<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
-        replacements = {'xl/workbook.xml': workbook.encode(), 'xl/_rels/workbook.xml.rels': rels.encode(), '[Content_Types].xml': types.encode()}
-        def column(index):
-            name = ''
-            while index:
-                index, remainder = divmod(index - 1, 26)
-                name = chr(65 + remainder) + name
-            return name
-        # Inline strings retain product codes/leading zeros and prevent formula injection.
-        with destination.open('xb') as handle, ZipFile(handle, 'w', ZIP_DEFLATED) as updated:
-            for item in original.infolist():
-                updated.writestr(item, replacements.get(item.filename, original.read(item.filename)))
-            with updated.open(part, 'w') as sheet:
-                sheet.write(f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>'.encode())
-                for number, row in enumerate(rows, 1):
-                    cells = []
-                    for col, value in enumerate(row, 1):
-                        if len(value) > 32767 or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', value):
-                            raise RuntimeError('CSV contains text Excel cannot store.')
-                        cells.append(f'<c r="{column(col)}{number}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>')
-                    sheet.write((f'<row r="{number}">' + ''.join(cells) + '</row>').encode('utf-8'))
-                sheet.write(b'</sheetData></worksheet>')
-    print(f'Saved workbook {destination.resolve()}')
+        part = data_sheet_part(original)
+        if template_headers(original, part) != rows[0]:
+            raise RuntimeError(f'{DATA_SHEET} headers must exactly match the combined CSV: {rows[0]}')
+        xml = original.read(part).decode('utf-8')
+
+        # Retain the original header XML, including its styles and text references.
+        match = re.search(r'<sheetData(?:\s[^>]*)?>(.*?)</sheetData>', xml, re.S)
+        if match is None:
+            raise RuntimeError('Unsupported Data worksheet XML layout.')
+        header = re.search(r'<row\b[^>]*\br="1"[^>]*>.*?</row>', match[1], re.S)
+        if header is None:
+            raise RuntimeError('Data is missing its header row.')
+        cells_xml = [header[0]]
+        for number, row in enumerate(rows[1:], 2):
+            cells = [f'<c r="{excel_column(col)}{number}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+                     for col, value in enumerate(row, 1)]
+            cells_xml.append(f'<row r="{number}">' + ''.join(cells) + '</row>')
+        xml = xml[:match.start()] + '<sheetData>' + ''.join(cells_xml) + '</sheetData>' + xml[match.end():]
+        xml = re.sub(r'<dimension\b[^>]*/>', f'<dimension ref="A1:{excel_column(len(rows[0]))}{len(rows)}"/>', xml, count=1)
+        ET.fromstring(xml)  # Catch malformed XML before saving the copy.
+
+        # Stage the archive first. A failed export must not leave a partial workbook.
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile() as staged:
+            with ZipFile(staged, 'w', ZIP_DEFLATED) as updated:
+                updated.comment = original.comment
+                for item in original.infolist():
+                    content = xml.encode('utf-8') if item.filename == part else original.read(item.filename)
+                    updated.writestr(item, content)
+            staged.seek(0)
+            with destination.open('xb') as handle:
+                shutil.copyfileobj(staged, handle)
+
+
+def validate_workbook(path):
+    """Check the optional Excel template before starting network downloads."""
+    if not path.is_file() or path.suffix.lower() not in ('.xlsx', '.xlsm'):
+        raise RuntimeError('Supply an existing .xlsx or .xlsm file with --excel.')
+    with ZipFile(path) as book:
+        if any(n.startswith('_xmlsignatures/') for n in book.namelist()):
+            raise RuntimeError('A digitally signed workbook cannot be modified safely.')
+        template_headers(book, data_sheet_part(book))
+
+
+def parse_arguments():
+    """Read shell options; no arguments means a combined CSV without Excel."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--excel', '--workbook', dest='excel', type=Path,
+                        help='Optional .xlsx/.xlsm template with a headers-only Data tab')
+    parser.add_argument('--timeout', type=float, default=NETWORK_TIMEOUT,
+                        help=f'Network inactivity timeout in seconds (default {NETWORK_TIMEOUT})')
+    parser.add_argument('--alternative-units', action='store_true',
+                        help='Use alternative units instead of basic units')
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive.')
+    return args
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--username', help='Otherwise prompted or read from DEMOS_USERNAME')
-    parser.add_argument('--output', type=Path, help='Combined CSV destination (must not exist)')
-    parser.add_argument('--workbook', type=Path, default=Path(__file__).resolve().parent.parent / 'calculation kitchen 260217.xlsm')
-    parser.add_argument('--excel-output', type=Path, help='Updated workbook destination (must not exist)')
-    parser.add_argument('--timeout', type=float, default=600)
-    parser.add_argument('--alternative-units', action='store_true')
-    args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error('Timeout must be positive.')
-    if not args.workbook.is_file():
-        parser.error(f'Workbook not found: {args.workbook}')
+    """Check setup, download concurrently, save CSV, and optionally fill Excel."""
+    args = parse_arguments()
+
+    # Report setup problems with an actionable command rather than a traceback.
+    if requests is None or BeautifulSoup is None:
+        requirements = Path(__file__).resolve().with_name('requirements.txt')
+        raise RuntimeError('Missing requirements. Install them with:\n'
+                           f'  "{sys.executable}" -m pip install -r "{requirements}"')
+    username = os.environ.get('DEMOS_USERNAME')
+    password = os.environ.get('DEMOS_PASSWORD')
+    if not username or not password:
+        raise RuntimeError('Set both DEMOS_USERNAME and DEMOS_PASSWORD in your shell. '
+                           'See README.md for Windows PowerShell and macOS examples.')
+    if not CATEGORIES or any(not isinstance(i, int) or i <= 0 or not isinstance(label, str) or not label
+                             for i, label in CATEGORIES):
+        raise RuntimeError('CATEGORIES must contain positive IDs and nonempty text labels.')
+    if len({i for i, _ in CATEGORIES}) != len(CATEGORIES) or not CATEGORY_COLUMN:
+        raise RuntimeError('Use unique IDs in CATEGORIES and a nonempty CATEGORY_COLUMN.')
+
+    # Resolve output filenames from the settings at the top of this file.
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    output = args.output or args.workbook.parent / f'Demos_categories_2_3_4_{stamp}.csv'
-    excel_output = args.excel_output or args.workbook.with_name(f'{args.workbook.stem}_with_Data_{stamp}{args.workbook.suffix}')
-    if output.exists() or excel_output.exists() or output.resolve() == excel_output.resolve():
-        parser.error('Outputs must be distinct new files; existing files are never overwritten.')
-    if excel_output.suffix.lower() != args.workbook.suffix.lower():
-        parser.error('Excel output must keep the source workbook extension.')
-    # Check the source before requesting exports.
-    with ZipFile(args.workbook) as book:
-        root = ET.fromstring(book.read('xl/workbook.xml'))
-        if any(s.get('name', '').casefold() == 'data' for s in root.iter()):
-            parser.error('Source workbook already has a Data sheet.')
-    username = args.username or os.environ.get('DEMOS_USERNAME') or input('Démos username: ')
-    password = getpass.getpass('Démos password: ')
-    with tempfile.TemporaryDirectory(prefix='demos-export-') as folder, requests.Session() as session:
-        session.headers['User-Agent'] = 'DemosCategoryExporter/2.0'
-        print('Attempting login…', flush=True)
-        login(session, username, password, args.timeout)
-        print('Login confirmed.', flush=True)
-        files = []
-        for category_id in (2, 3, 4):
-            path = Path(folder) / f'category_{category_id}.csv'
-            export(session, category_id, path, args.timeout, args.alternative_units)
-            files.append((category_id, path))
-        rows = combine_csv(files, output)
-        excel_output.parent.mkdir(parents=True, exist_ok=True)
-        add_data_sheet(args.workbook, excel_output, rows)
-        print(f'Combined {len(rows) - 1:,} rows into {output.resolve()}')
+    csv_output = Path(CSV_FILENAME.format(timestamp=stamp))
+    excel_output = None
+    if args.excel:
+        validate_workbook(args.excel)
+        excel_output = Path(EXCEL_FILENAME.format(timestamp=stamp,
+                            workbook=args.excel.stem, extension=args.excel.suffix))
+        if excel_output.suffix.lower() != args.excel.suffix.lower():
+            raise RuntimeError('EXCEL_FILENAME must keep the template extension.')
+    for path in (csv_output, excel_output):
+        if path and path.exists():
+            raise RuntimeError(f'Output already exists: {path}. Change the filename setting.')
+    if excel_output and csv_output.resolve() == excel_output.resolve():
+        raise RuntimeError('CSV and Excel outputs must have different filenames.')
+
+    # Individual category files exist only during this run and are cleaned up.
+    with tempfile.TemporaryDirectory(prefix='demos-export-') as folder:
+        files = download_categories(username, password, Path(folder), args.timeout, args.alternative_units)
+        rows = combine_categories(files)
+        save_csv(rows, csv_output)
+        print(f'Saved {len(rows) - 1:,} rows: {csv_output.resolve()}', flush=True)
+
+        # Excel is optional; the CSV is still available if template headers mismatch.
+        if args.excel:
+            fill_data_sheet(args.excel, excel_output, rows)
+            print(f'Saved Excel copy: {excel_output.resolve()}', flush=True)
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (requests.RequestException, RuntimeError, OSError, ValueError) as error:
+    except KeyboardInterrupt:
+        print('Cancelled.', file=sys.stderr)
+        sys.exit(130)
+    except Exception as error:
+        # Keep normal CLI failures readable; account credentials are never printed.
         print(f'Error: {error}', file=sys.stderr)
         sys.exit(1)

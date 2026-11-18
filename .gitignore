@@ -1,3 +1,16 @@
 __pycache__/
 venv/
 .DS_Store
+
+# Credentials: never commit.
+.env
+
+# Downloaded data and generated workbooks (re-create them by running the scripts).
+Demos_combined_*.csv
+Demos_recursive_*/
+*_with_Data_*.xlsx
+*_with_Data_*.xlsm
+output/
+
+# Excel lock files while a workbook is open.
+~$*

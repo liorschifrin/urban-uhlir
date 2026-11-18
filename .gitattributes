@@ -1,0 +1,7 @@
+# Excel workbooks are binary: never merge or change their line endings.
+*.xlsm binary
+*.xlsx binary
+# The VBA editor imports modules with Windows line endings.
+*.bas text eol=crlf
+*.cls text eol=crlf
+*.frm text eol=crlf
