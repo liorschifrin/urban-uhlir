@@ -85,8 +85,8 @@ Install [git](https://git-scm.com/downloads) and the [GitHub CLI](https://cli.gi
 **1. Get the repo (once):**
 
 ```sh
-gh repo clone liorschifrin/demos-python-export
-cd demos-python-export
+gh repo clone liorschifrin/urban-uhlir
+cd urban-uhlir
 ```
 
 **2. Before starting any change, update and make a branch.** A branch is your own copy of the project where changes don't affect anyone else until they're reviewed.
@@ -139,7 +139,7 @@ Downloads categories **2, 3, and 4 concurrently**, adds a Category column on the
 
 ## 1. Install requirements
 
-Requires Python 3.9 or newer. Open a terminal in this `demos-python-export` folder:
+Requires Python 3.9 or newer. Open a terminal in this repo's folder:
 
 ```sh
 python -m pip install -r requirements.txt
