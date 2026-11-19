@@ -1,0 +1,21 @@
+{
+  "name": "demos-product-search-addin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Excel task pane for picking Démos products into the kalkulace sheet",
+  "type": "module",
+  "scripts": {
+    "certs": "office-addin-dev-certs install",
+    "start": "node scripts/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "validate": "office-addin-manifest validate manifest.xml",
+    "manifest": "node scripts/make-manifest.mjs",
+    "sideload": "office-addin-debugging start manifest.xml desktop --app excel --no-debug --dev-server \"node scripts/server.mjs\" --dev-server-port 3000",
+    "stop": "office-addin-debugging stop manifest.xml desktop --app excel"
+  },
+  "devDependencies": {
+    "office-addin-debugging": "^6.0.3",
+    "office-addin-dev-certs": "^2.0.3",
+    "office-addin-manifest": "^2.0.3"
+  }
+}

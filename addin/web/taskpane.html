@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hledat produkt</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <link rel="stylesheet" href="taskpane.css">
+  <script type="module" src="taskpane.js"></script>
+</head>
+<body>
+  <header>
+    <div class="search">
+      <input id="q" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Hledat název nebo kód…" aria-label="Hledat produkt"
+             aria-controls="results" aria-autocomplete="list">
+    </div>
+    <div class="target" id="target">Načítám…</div>
+    <div class="options">
+      <label><input type="checkbox" id="useCategory" checked> Jen kategorie z řádku</label>
+      <button type="button" id="reload" title="Znovu načíst list produkty">Načíst ceník</button>
+    </div>
+  </header>
+
+  <div id="status" class="status" role="status"></div>
+  <ul id="results" class="results" role="listbox" aria-label="Nalezené produkty"></ul>
+
+  <section id="basket" class="basket" hidden>
+    <div class="basket-head">
+      <strong>Košík <span id="basketCount"></span></strong>
+      <button type="button" id="basketClear" class="link">Vyprázdnit</button>
+    </div>
+    <ol id="basketList"></ol>
+    <button type="button" id="basketInsert" class="primary">Vložit do volných řádků</button>
+  </section>
+
+  <footer>
+    <span>↑ ↓ výběr · Enter vložit · Shift+Enter do košíku · Esc smazat</span>
+    <label><input type="checkbox" id="autoOpen"> Otevírat s tímto sešitem</label>
+  </footer>
+</body>
+</html>

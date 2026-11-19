@@ -15,6 +15,7 @@ Downloads the Démos price list as CSV and puts it into the `kalkulace` workbook
 | `vba/<template name>/` | Each template's macros as text, for reading and reviewing changes |
 | `export_vba.py` | Re-exports `vba/` from the templates after macros change in Excel |
 | `build_app.py`, `.github/workflows/build-app.yml` | Package the app as a Mac `.app` and Windows `.exe` |
+| `addin/` | Excel add-in: a side panel for searching products and filling `kalkulace` (see "Search panel") |
 | `DEMOS_EXPORT_CONTEXT.md` | Notes on how the Démos website's export works |
 
 Downloaded CSVs (`Demos_recursive_*/`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
@@ -135,6 +136,74 @@ On `kalkulace`, rows 34–83 are the order lines. Clicking or typing in column C
 - K–AH = prices and totals
 
 Column B is the key, so it stays a typed value rather than a formula: a formula would need to find the code from the name, and names are not unique (see above). You can still type or paste a code into B by hand; D, E and the totals update.
+
+## Search panel (Excel add-in)
+
+`addin/` is an Office add-in: a panel docked at the side of Excel that searches the price list and fills the order lines, as an alternative to the VBA pop-up. It works in Excel for Mac, Windows and Excel on the web, needs no macros, and reads the products from the open workbook's `produkty` sheet, so there is no server-side data.
+
+**Using it.** Home tab → **Hledat produkt** opens the panel. Type keywords in any order (accents and case don't matter, name or code), then:
+
+- **↑ ↓** choose, **Enter** (or click) inserts the product, **Shift+Enter** (or **+ košík**) adds it to the basket, **Esc** clears the box.
+- The product goes into the row of the selected cell when that row is an order line (`ProductEntry`, rows 34–83, any column); otherwise into the first empty order line. The line under the panel's search box says which. The selection then moves down one row, so you can keep typing.
+- The code goes to column B (codes stored as text, such as `09461`, stay text), the name to C; the formulas do the rest.
+- If column A of the row holds a category other than "Vše", only that category is searched. **Jen kategorie z řádku** turns this off.
+- **Basket** (košík): collect several products, then **Vložit do volných řádků** puts them into the empty order lines from the selected row down. Filled lines are skipped, never overwritten; products that don't fit stay in the basket.
+- With an empty box the panel lists recently picked products; they also rank higher in results.
+- Typos are tolerated when there are few exact matches (shown in italics: "zavs" finds "Závěs"). Dimensions match however they are written: `2800x2070`, `2800 x 2070`, `2800×2070`; also `9.5`/`9,5` and `32mm`/`32 mm`. Product names that start with the first keyword, and exact or leading code matches, are listed first.
+- The catalog reloads by itself a moment after `produkty` changes; **Načíst ceník** reloads it by hand.
+- **Otevírat s tímto sešitem** saves a setting in the workbook so the panel opens whenever that file is opened (on computers where the add-in is installed).
+
+If the workbook still has the old VBA macros (pop-up on clicking a product cell), the panel's move to the next row opens that pop-up. The macro that only opens on "/" doesn't.
+
+### What's in `addin/`
+
+| Path | What it is |
+|---|---|
+| `manifest.xml` | Tells Excel where the panel lives (`https://localhost:3000` for testing) |
+| `web/` | The panel itself: plain HTML, CSS and JavaScript, no build step. `search.js` is the search, `workbook.js` the Excel reading and writing (Office.js), `taskpane.js` the panel |
+| `scripts/server.mjs` | Local https server for testing (`npm start`) |
+| `scripts/make-manifest.mjs` | Makes `manifest-hosted.xml` for a hosted copy (`npm run manifest -- <URL>`) |
+| `dev/demo.html` | The real panel next to a pretend `kalkulace` sheet, to try in a browser without Excel |
+| `test/` | Tests for the search (`search.test.mjs`) and for the Excel reading/writing against a fake workbook (`workbook.test.mjs`) |
+
+### Trying it locally
+
+Requires [Node.js](https://nodejs.org) 20 or newer. In a terminal in `addin/`:
+
+```sh
+npm install
+npm test                 # search and workbook tests, no Excel needed
+npm run certs            # once: makes and trusts a localhost certificate (asks for your password)
+npm start                # serves the panel at https://localhost:3000; keep it running
+```
+
+Without Excel: `node scripts/server.mjs --http`, then open http://localhost:3000/dev/demo.html (add `?big` for 40,000 made-up products).
+
+**Sideload on a Mac** (Excel for Mac):
+
+1. Copy `addin/manifest.xml` into `~/Library/Containers/com.microsoft.Excel/Data/Documents/wef/` (create the `wef` folder if it isn't there). In Finder: Go → Go to Folder…, paste the path.
+2. Quit and reopen Excel, open a workbook (e.g. `excel/Example Search Enabled.xlsm`).
+3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Hledat produkt Démos**. The **Hledat produkt** button then appears on the Home tab.
+
+`npm run sideload` does steps 1–2 for you (and `npm run stop` undoes it). On recent macOS, the terminal app may need permission to change Excel's folder (System Settings → Privacy & Security → App Management).
+
+**Sideload on Windows:** `npm run sideload` registers the manifest and opens Excel. To do it by hand instead: put `manifest.xml` in a shared folder (right-click a folder → Properties → Sharing → Share, note the `\\computer\folder` path), then in Excel File → Options → Trust Center → Trust Center Settings → Trusted Add-in Catalogs, add that path, tick **Show in Menu**, restart Excel, and choose it under Insert → My Add-ins → **Shared Folder**.
+
+**Excel on the web:** Insert → Add-ins (or Home → Add-ins) → More Add-ins → My Add-ins → **Upload My Add-in** → choose `manifest.xml`. The browser must trust the localhost certificate, so run `npm run certs` on that computer first.
+
+After changing the panel's files, close and reopen the panel (or right-click it → Reload); Excel caches aggressively, so if a change doesn't show, quit Excel. Changing `manifest.xml` needs it sideloaded again.
+
+### Hosting it for everyone
+
+The local server is only for testing: the panel is just static files, so any https host works and users only receive the manifest file.
+
+**GitHub Pages:** publish the contents of `addin/web/` (e.g. an Actions workflow that uploads `addin/web` with `actions/upload-pages-artifact` and `actions/deploy-pages`, or a `gh-pages` branch containing those files), then:
+
+```sh
+npm run manifest -- https://liorschifrin.github.io/urban-uhlir/
+```
+
+and give users `addin/manifest-hosted.xml` to sideload as above (on Windows, a shared folder or the Microsoft 365 admin center's **Integrated apps** can deploy it to everyone). Pages on a private repository needs a paid GitHub plan; the files contain no price data, only code. Users then need no Node.js, certificate or server, and updates reach them when the hosted files change.
 
 ## Editing the macros
 

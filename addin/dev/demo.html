@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <title>Hledat produkt – demo bez Excelu</title>
+  <link rel="stylesheet" href="/taskpane.css">
+  <style>
+    body { margin: 0; display: flex; flex-direction: row; height: 100vh; font: 12px -apple-system, "Segoe UI", sans-serif; background: #fff; color: #1f1f1f; }
+    #sheet { flex: 1; overflow: auto; border-right: 1px solid #ccc; }
+    #sheet h1 { font-size: 13px; margin: 8px; }
+    #sheet p { margin: 0 8px 8px; color: #666; }
+    table { border-collapse: collapse; margin: 0 8px; }
+    th, td { border: 1px solid #ddd; padding: 2px 6px; height: 18px; white-space: nowrap; }
+    th { background: #f3f3f3; font-weight: 600; }
+    td.rn { background: #f3f3f3; color: #666; text-align: right; }
+    td.sel { outline: 2px solid #107c41; outline-offset: -2px; }
+    td.c { min-width: 380px; }
+    #pane { width: 360px; flex: none; display: flex; flex-direction: column; height: 100vh; background: var(--bg); color: var(--fg); }
+  </style>
+</head>
+<body>
+  <div id="sheet">
+    <h1>kalkulace (náhrada listu pro test bez Excelu)</h1>
+    <p>Klikněte na buňku pro výběr řádku. Dvojklik na kategorii (sloupec A) ji změní.
+      <button id="change">Změnit list produkty</button></p>
+    <table id="grid"></table>
+  </div>
+  <div id="pane" aria-label="Panel doplňku"></div>
+
+  <script type="module">
+    import { templateWorkbook, installFakeOffice } from './fake-excel.js';
+
+    function parseCsv(text) {
+      const rows = [];
+      for (const line of text.replace(/^﻿/, '').trim().split(/\r?\n/).slice(1)) {
+        const c = []; let cur = '', q = false;
+        for (const ch of line) { if (ch === '"') q = !q; else if (ch === ',' && !q) { c.push(cur); cur = ''; } else cur += ch; }
+        c.push(cur);
+        rows.push({ category: 'Kování a doplňkový materiál', code: c[3], name: c[4], price: c[8], unit: c[9] });
+      }
+      return rows;
+    }
+
+    // ?big adds 40,000 made-up products to try the speed.
+    function bigCatalog() {
+      const w = ['Závěs', 'Deska', 'Šroub', 'Úchytka', 'Hrana', 'Výsuv', 'Lišta', 'Madlo'];
+      const e = ['bílá', 'dub', 'zinek', 'nerez', 'černá', 'ořech'];
+      return Array.from({ length: 40000 }, (_, i) => ({
+        category: i % 2 ? 'Kování a doplňkový materiál' : 'Desky',
+        code: String(500000 + i), name: `${w[i % 8]} ${e[i % 6]} ${(i % 40) * 50 + 300} x ${(i % 9) * 100 + 200} mm`,
+        price: Math.round(i * 7.3) / 10, unit: 'ks',
+      }));
+    }
+
+    const text = await (await fetch('/sample_products.csv')).text();
+    let products = parseCsv(text);
+    products[3].category = 'Desky';            // so the category filter has something to do
+    products[4].code = '012345';               // a text code with a leading zero
+    if (location.search.includes('big')) products = products.concat(bigCatalog());
+    const wb = templateWorkbook(products);
+    window.demoWorkbook = wb;
+    const k = wb.sheets.get('kalkulace');
+
+    const grid = document.getElementById('grid');
+    function render() {
+      grid.innerHTML = '<tr><th></th><th>A Kategorie</th><th>B kód</th><th>C popis</th></tr>';
+      for (let r = 33; r <= 82; r++) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="rn">${r + 1}</td>`;
+        for (let c = 0; c <= 2; c++) {
+          const td = document.createElement('td');
+          const v = k.get(r, c);
+          td.textContent = v;
+          if (c === 1 && typeof v === 'string' && v) td.title = 'text';
+          if (c === 2) td.className = 'c';
+          if (wb.active.sheet === 'kalkulace' && wb.active.row === r && wb.active.col === c) td.classList.add('sel');
+          td.onclick = () => wb.select('kalkulace', r, c);
+          if (c === 0) td.ondblclick = () => { k.set(r, 0, k.get(r, 0) === 'Desky' ? 'Vše' : 'Desky'); wb.select('kalkulace', r, c); };
+          tr.append(td);
+        }
+        grid.append(tr);
+      }
+    }
+    const origSelect = wb.select.bind(wb);
+    wb.select = (...a) => { origSelect(...a); render(); };
+    const origSet = k.set.bind(k);
+    k.set = (...a) => { origSet(...a); queueMicrotask(render); };
+    document.getElementById('change').onclick = () => wb.userEdit('produkty', products.length + 1, 4, 'UKÁZKA Nový produkt po změně ceníku');
+    wb.userEdit = ((orig) => (s, r, c, v) => { const p = wb.sheets.get('produkty'); p.set(r, 3, 999999); orig.call(wb, s, r, c, v); })(wb.userEdit);
+    render();
+    // The real pane: its markup from taskpane.html, its script, a fake Office.
+    const html = await (await fetch('/taskpane.html')).text();
+    document.getElementById('pane').innerHTML = new DOMParser().parseFromString(html, 'text/html').body.innerHTML;
+    installFakeOffice(wb);
+    await import('/taskpane.js');
+  </script>
+</body>
+</html>
