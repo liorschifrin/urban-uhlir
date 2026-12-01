@@ -2,7 +2,7 @@
 <html lang="cs">
 <head>
   <meta charset="utf-8">
-  <title>Hledat produkt – demo bez Excelu</title>
+  <title>Product search: demo without Excel</title>
   <link rel="stylesheet" href="/taskpane.css">
   <style>
     body { margin: 0; display: flex; flex-direction: row; height: 100vh; font: 12px -apple-system, "Segoe UI", sans-serif; background: #fff; color: #1f1f1f; }
@@ -20,12 +20,12 @@
 </head>
 <body>
   <div id="sheet">
-    <h1>kalkulace (náhrada listu pro test bez Excelu)</h1>
-    <p>Klikněte na buňku pro výběr řádku. Dvojklik na kategorii (sloupec A) ji změní.
-      <button id="change">Změnit list produkty</button></p>
+    <h1>kalkulace (stand-in sheet for testing without Excel)</h1>
+    <p>Click a cell to select its row. Double-click a category (column A) to change it.
+      <button id="change">Change the produkty sheet</button></p>
     <table id="grid"></table>
   </div>
-  <div id="pane" aria-label="Panel doplňku"></div>
+  <div id="pane" aria-label="Add-in panel"></div>
 
   <script type="module">
     import { templateWorkbook, installFakeOffice } from './fake-excel.js';
@@ -63,7 +63,7 @@
 
     const grid = document.getElementById('grid');
     function render() {
-      grid.innerHTML = '<tr><th></th><th>A Kategorie</th><th>B kód</th><th>C popis</th></tr>';
+      grid.innerHTML = '<tr><th></th><th>A category</th><th>B code</th><th>C name</th></tr>';
       for (let r = 33; r <= 82; r++) {
         const tr = document.createElement('tr');
         tr.innerHTML = `<td class="rn">${r + 1}</td>`;

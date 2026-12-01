@@ -18,7 +18,7 @@ export async function loadCatalog(onProgress) {
   return Excel.run(async (ctx) => {
     const ws = ctx.workbook.worksheets.getItemOrNullObject(CATALOG_SHEET);
     await ctx.sync();
-    if (ws.isNullObject) throw new Error(`V sešitu chybí list „${CATALOG_SHEET}“.`);
+    if (ws.isNullObject) throw new Error(`The workbook has no sheet named "${CATALOG_SHEET}".`);
     const used = ws.getUsedRangeOrNullObject(true);
     used.load('rowIndex,rowCount');
     await ctx.sync();
@@ -49,7 +49,7 @@ export async function loadCatalog(onProgress) {
 async function entryInfo(ctx) {
   const named = ctx.workbook.names.getItemOrNullObject(ENTRY_NAME);
   await ctx.sync();
-  if (named.isNullObject) throw new Error(`V sešitu chybí pojmenovaná oblast ${ENTRY_NAME}.`);
+  if (named.isNullObject) throw new Error(`The workbook has no named range ${ENTRY_NAME}.`);
   const range = named.getRange();
   range.load('rowIndex,rowCount,columnIndex');
   range.worksheet.load('name');

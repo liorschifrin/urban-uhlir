@@ -12,9 +12,9 @@
   <Id>91306e96-caa3-4c64-a74a-d2abe528229b</Id>
   <Version>1.0.0.0</Version>
   <ProviderName>Urban Uhlíř</ProviderName>
-  <DefaultLocale>cs-CZ</DefaultLocale>
-  <DisplayName DefaultValue="Hledat produkt Démos"/>
-  <Description DefaultValue="Vyhledávání v ceníku Démos a vkládání produktů do listu kalkulace."/>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Démos Product Search"/>
+  <Description DefaultValue="Search the Démos price list and insert products into the kalkulace sheet."/>
   <IconUrl DefaultValue="https://localhost:3000/assets/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:3000/assets/icon-64.png"/>
   <SupportUrl DefaultValue="https://github.com/liorschifrin/urban-uhlir"/>
@@ -59,7 +59,7 @@
                     <bt:Image size="80" resid="Icon.80"/>
                   </Icon>
                   <Action xsi:type="ShowTaskpane">
-                    <!-- This id lets "Otevírat s tímto sešitem" reopen the pane with the workbook. -->
+                    <!-- This id lets "Open with this workbook" reopen the pane with the workbook. -->
                     <TaskpaneId>Office.AutoShowTaskpaneWithDocument</TaskpaneId>
                     <SourceLocation resid="Taskpane.Url"/>
                   </Action>
@@ -81,10 +81,10 @@
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="Group.Label" DefaultValue="Démos"/>
-        <bt:String id="Button.Label" DefaultValue="Hledat produkt"/>
+        <bt:String id="Button.Label" DefaultValue="Product Search"/>
       </bt:ShortStrings>
       <bt:LongStrings>
-        <bt:String id="Button.Tooltip" DefaultValue="Otevře panel pro vyhledávání v ceníku a vkládání produktů do kalkulace."/>
+        <bt:String id="Button.Tooltip" DefaultValue="Opens a panel for searching the price list and inserting products into kalkulace."/>
       </bt:LongStrings>
     </Resources>
   </VersionOverrides>

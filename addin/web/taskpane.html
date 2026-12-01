@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="cs">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hledat produkt</title>
+  <title>Product search</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <link rel="stylesheet" href="taskpane.css">
   <script type="module" src="taskpane.js"></script>
@@ -12,31 +12,31 @@
   <header>
     <div class="search">
       <input id="q" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Hledat název nebo kód…" aria-label="Hledat produkt"
+             placeholder="Search name or code…" aria-label="Search products"
              aria-controls="results" aria-autocomplete="list">
     </div>
-    <div class="target" id="target">Načítám…</div>
+    <div class="target" id="target">Loading…</div>
     <div class="options">
-      <label><input type="checkbox" id="useCategory" checked> Jen kategorie z řádku</label>
-      <button type="button" id="reload" title="Znovu načíst list produkty">Načíst ceník</button>
+      <label><input type="checkbox" id="useCategory" checked> Only the row's category</label>
+      <button type="button" id="reload" title="Read the produkty sheet again">Reload price list</button>
     </div>
   </header>
 
   <div id="status" class="status" role="status"></div>
-  <ul id="results" class="results" role="listbox" aria-label="Nalezené produkty"></ul>
+  <ul id="results" class="results" role="listbox" aria-label="Products found"></ul>
 
   <section id="basket" class="basket" hidden>
     <div class="basket-head">
-      <strong>Košík <span id="basketCount"></span></strong>
-      <button type="button" id="basketClear" class="link">Vyprázdnit</button>
+      <strong>Basket <span id="basketCount"></span></strong>
+      <button type="button" id="basketClear" class="link">Empty</button>
     </div>
     <ol id="basketList"></ol>
-    <button type="button" id="basketInsert" class="primary">Vložit do volných řádků</button>
+    <button type="button" id="basketInsert" class="primary">Insert into empty rows</button>
   </section>
 
   <footer>
-    <span>↑ ↓ výběr · Enter vložit · Shift+Enter do košíku · Esc smazat</span>
-    <label><input type="checkbox" id="autoOpen"> Otevírat s tímto sešitem</label>
+    <span>↑ ↓ choose · Enter insert · Shift+Enter to basket · Esc clear</span>
+    <label><input type="checkbox" id="autoOpen"> Open with this workbook</label>
   </footer>
 </body>
 </html>

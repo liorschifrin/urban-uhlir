@@ -43,20 +43,20 @@ function setStatus(text, isError = false) {
   els.status.classList.toggle('error', isError);
 }
 
-const fmt = (n) => n.toLocaleString('cs-CZ');
+const fmt = (n) => n.toLocaleString('en-US');
 
 // ---- catalog ----------------------------------------------------------------
 async function reloadCatalog() {
   els.reload.disabled = true;
-  setStatus('Načítám ceník…');
+  setStatus('Loading price list…');
   try {
     const t0 = performance.now();
-    const rows = await wb.loadCatalog((done, total) => setStatus(`Načítám ceník… ${fmt(done)} / ${fmt(total)}`));
+    const rows = await wb.loadCatalog((done, total) => setStatus(`Loading price list… ${fmt(done)} / ${fmt(total)}`));
     index = buildIndex(rows);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     runSearch();
-    if (index.items.length === 0) setStatus('List produkty je prázdný.', true);
-    else if (!els.q.value) setStatus(`${fmt(index.items.length)} produktů načteno (${secs} s)`);
+    if (index.items.length === 0) setStatus('The produkty sheet is empty.', true);
+    else if (!els.q.value) setStatus(`${fmt(index.items.length)} products loaded (${secs} s)`);
   } catch (e) {
     setStatus(e.message || String(e), true);
   } finally {
@@ -71,7 +71,7 @@ function scheduleReload() {
 
 // ---- target row -------------------------------------------------------------
 // Re-runs the search only when the row's category filter changed, so a
-// message such as "Vloženo do řádku 35" stays visible.
+// message such as "Inserted into row 35" stays visible.
 async function refreshTarget(forceSearch = false) {
   const before = activeCategory();
   try {
@@ -101,18 +101,18 @@ function renderTarget() {
   els.target.innerHTML = '';
   if (!target) return;
   if (target.row === null) {
-    els.target.append(span(`Na listu ${target.sheetName} není volný řádek.`, 'warn'));
+    els.target.append(span(`No empty order row left on ${target.sheetName}.`, 'warn'));
     return;
   }
   const row = target.row + 1;
   els.target.append(
-    target.fromSelection ? 'Vložit do vybraného řádku ' : 'Vložit do prvního volného řádku ',
+    target.fromSelection ? 'Insert into selected row ' : 'Insert into first empty row ',
     bold(String(row)),
   );
-  if (target.filled) els.target.append(span(' (přepíše produkt)', 'warn'));
+  if (target.filled) els.target.append(span(' (replaces its product)', 'warn'));
   if (categoryKey(target.category)) {
-    els.target.append(' · kategorie ', bold(target.category));
-    if (!els.useCategory.checked) els.target.append(' (vypnuto)');
+    els.target.append(' · category ', bold(target.category));
+    if (!els.useCategory.checked) els.target.append(' (filter off)');
   }
 }
 
@@ -126,17 +126,17 @@ function runSearch() {
   renderResults(r, query);
   if (index.items.length === 0 || busy) return;
   if (!r.tokens.length) {
-    const scope = category ? `kategorie ${category}: ${fmt(r.inCategory)} produktů` : `${fmt(index.items.length)} produktů`;
-    setStatus(shown.length ? `Naposledy vybrané · ${scope}` : `Pište název nebo kód, slova v libovolném pořadí · ${scope}`);
+    const scope = category ? `category ${category}: ${fmt(r.inCategory)} products` : `${fmt(index.items.length)} products`;
+    setStatus(shown.length ? `Recently picked · ${scope}` : `Type a name or code, words in any order · ${scope}`);
   } else if (r.total === 0) {
     setStatus(category && r.inCategory === 0
-      ? `Kategorie „${category}“ nemá v ceníku žádné produkty.`
-      : 'Nic nenalezeno' + (category ? ` v kategorii „${category}“` : ''));
+      ? `Category "${category}" has no products in the price list.`
+      : 'Nothing found' + (category ? ` in category "${category}"` : ''));
   } else {
-    let s = `${fmt(r.total)} nalezeno`;
-    if (r.total > shown.length) s += `, zobrazeno prvních ${shown.length} – pište dál pro zpřesnění`;
-    if (r.fuzzyUsed) s += ' · včetně podobných slov';
-    if (category) s += ` · kategorie ${category}`;
+    let s = `${fmt(r.total)} found`;
+    if (r.total > shown.length) s += `, showing the first ${shown.length}: keep typing to narrow down`;
+    if (r.fuzzyUsed) s += ' · including similar words';
+    if (category) s += ` · category ${category}`;
     setStatus(s);
   }
 }
@@ -172,8 +172,8 @@ function renderResults(r, query) {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'add';
-    add.textContent = '+ košík';
-    add.title = 'Přidat do košíku (Shift+Enter)';
+    add.textContent = '+ basket';
+    add.title = 'Add to basket (Shift+Enter)';
     add.addEventListener('click', (e) => { e.stopPropagation(); addToBasket(it); });
 
     li.append(name, price, meta, add);
@@ -211,14 +211,14 @@ async function pick(it) {
   busy = true;
   try {
     const res = await wb.writeProducts([it], cellValues);
-    if (!res.written) { setStatus('Není kam vložit: všechny řádky objednávky jsou plné.', true); return; }
+    if (!res.written) { setStatus('Nowhere to insert: all order rows are filled.', true); return; }
     remember([it]);
     els.q.value = '';
     busy = false;
     await refreshTarget(true);
-    setStatus(`Vloženo do řádku ${res.rows[0] + 1}: ${it.name}`);
+    setStatus(`Inserted into row ${res.rows[0] + 1}: ${it.name}`);
   } catch (e) {
-    setStatus('Zápis se nezdařil: ' + (e.message || e), true);
+    setStatus('Writing failed: ' + (e.message || e), true);
   } finally {
     busy = false;
     els.q.focus();
@@ -243,13 +243,13 @@ function renderBasket() {
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.textContent = '×';
-    rm.title = 'Odebrat';
+    rm.title = 'Remove';
     rm.addEventListener('click', () => { basket.splice(k, 1); renderBasket(); });
     li.append(rm, `${it.name} `, code);
     els.basketList.append(li);
   });
   const free = target ? target.freeRows : 0;
-  els.basketInsert.textContent = `Vložit ${basket.length} do volných řádků` + (target ? ` (volných: ${free})` : '');
+  els.basketInsert.textContent = `Insert ${basket.length} into empty rows` + (target ? ` (${free} empty)` : '');
 }
 
 async function insertBasket() {
@@ -265,10 +265,10 @@ async function insertBasket() {
     busy = false;
     await refreshTarget(true);
     renderBasket();
-    if (rest.length) setStatus(`Vloženo ${res.written}, na ${rest.length} nezbyl volný řádek – zůstávají v košíku.`, true);
-    else setStatus(`Vloženo ${res.written} produktů do řádků ${rows[0]}–${rows[rows.length - 1]}.`);
+    if (rest.length) setStatus(`Inserted ${res.written}; no empty row left for ${rest.length}, they stay in the basket.`, true);
+    else setStatus(`Inserted ${res.written} products into rows ${rows[0]}–${rows[rows.length - 1]}.`);
   } catch (e) {
-    setStatus('Zápis se nezdařil: ' + (e.message || e), true);
+    setStatus('Writing failed: ' + (e.message || e), true);
   } finally {
     busy = false;
     els.q.focus();
@@ -327,7 +327,7 @@ async function start() {
     await wb.onCatalogChanged(scheduleReload);
     wb.onSelectionChanged(scheduleTarget);
   } catch (e) {
-    setStatus('Sledování změn nefunguje: ' + (e.message || e), true);
+    setStatus('Watching for changes failed: ' + (e.message || e), true);
   }
 }
 
@@ -337,6 +337,6 @@ if (window.demoWorkbook) {
 } else {
   Office.onReady((info) => {
     if (info.host === Office.HostType.Excel) start();
-    else setStatus('Tento doplněk funguje jen v Excelu.', true);
+    else setStatus('This add-in only works in Excel.', true);
   });
 }

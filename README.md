@@ -141,17 +141,17 @@ Column B is the key, so it stays a typed value rather than a formula: a formula 
 
 `addin/` is an Office add-in: a panel docked at the side of Excel that searches the price list and fills the order lines, as an alternative to the VBA pop-up. It works in Excel for Mac, Windows and Excel on the web, needs no macros, and reads the products from the open workbook's `produkty` sheet, so there is no server-side data.
 
-**Using it.** Home tab → **Hledat produkt** opens the panel. Type keywords in any order (accents and case don't matter, name or code), then:
+**Using it.** Home tab → **Product Search** opens the panel. Type keywords in any order (accents and case don't matter, name or code), then:
 
-- **↑ ↓** choose, **Enter** (or click) inserts the product, **Shift+Enter** (or **+ košík**) adds it to the basket, **Esc** clears the box.
+- **↑ ↓** choose, **Enter** (or click) inserts the product, **Shift+Enter** (or **+ basket**) adds it to the basket, **Esc** clears the box.
 - The product goes into the row of the selected cell when that row is an order line (`ProductEntry`, rows 34–83, any column); otherwise into the first empty order line. The line under the panel's search box says which. The selection then moves down one row, so you can keep typing.
 - The code goes to column B (codes stored as text, such as `09461`, stay text), the name to C; the formulas do the rest.
-- If column A of the row holds a category other than "Vše", only that category is searched. **Jen kategorie z řádku** turns this off.
-- **Basket** (košík): collect several products, then **Vložit do volných řádků** puts them into the empty order lines from the selected row down. Filled lines are skipped, never overwritten; products that don't fit stay in the basket.
+- If column A of the row holds a category other than "Vše", only that category is searched. **Only the row's category** turns this off.
+- **Basket**: collect several products, then **Insert into empty rows** puts them into the empty order lines from the selected row down. Filled lines are skipped, never overwritten; products that don't fit stay in the basket.
 - With an empty box the panel lists recently picked products; they also rank higher in results.
 - Typos are tolerated when there are few exact matches (shown in italics: "zavs" finds "Závěs"). Dimensions match however they are written: `2800x2070`, `2800 x 2070`, `2800×2070`; also `9.5`/`9,5` and `32mm`/`32 mm`. Product names that start with the first keyword, and exact or leading code matches, are listed first.
-- The catalog reloads by itself a moment after `produkty` changes; **Načíst ceník** reloads it by hand.
-- **Otevírat s tímto sešitem** saves a setting in the workbook so the panel opens whenever that file is opened (on computers where the add-in is installed).
+- The catalog reloads by itself a moment after `produkty` changes; **Reload price list** reloads it by hand.
+- **Open with this workbook** saves a setting in the workbook so the panel opens whenever that file is opened (on computers where the add-in is installed).
 
 If the workbook still has the old VBA macros (pop-up on clicking a product cell), the panel's move to the next row opens that pop-up. The macro that only opens on "/" doesn't.
 
@@ -183,7 +183,7 @@ Without Excel: `node scripts/server.mjs --http`, then open http://localhost:3000
 
 1. Copy `addin/manifest.xml` into `~/Library/Containers/com.microsoft.Excel/Data/Documents/wef/` (create the `wef` folder if it isn't there). In Finder: Go → Go to Folder…, paste the path.
 2. Quit and reopen Excel, open a workbook (e.g. `excel/Example Search Enabled.xlsm`).
-3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Hledat produkt Démos**. The **Hledat produkt** button then appears on the Home tab.
+3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Démos Product Search**. The **Product Search** button then appears on the Home tab.
 
 `npm run sideload` does steps 1–2 for you (and `npm run stop` undoes it). On recent macOS, the terminal app may need permission to change Excel's folder (System Settings → Privacy & Security → App Management).
 
