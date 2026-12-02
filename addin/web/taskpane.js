@@ -1,29 +1,22 @@
-// Task pane UI: search box, result list, basket.
+// Task pane UI: a search box and a result list. Click a result, or pick it
+// with the arrow keys and Enter, and it goes into the order sheet.
 /* global Office */
 import {
-  buildIndex, search, highlight, categoryKey, codeCellValue, nameCellValue, formatPrice,
+  buildIndex, search, highlight, codeCellValue, nameCellValue, formatPrice,
 } from './search.js';
-import * as excelWorkbook from './workbook.js';
+import * as wb from './workbook.js';
 
 const RECENT_KEY = 'demos-search.recent';
-const USE_CATEGORY_KEY = 'demos-search.useCategory';
 const MAX_RECENT = 20;
 const MAX_SHOWN = 100;
 
 const $ = (id) => document.getElementById(id);
-const els = {
-  q: $('q'), target: $('target'), useCategory: $('useCategory'), reload: $('reload'),
-  status: $('status'), results: $('results'), basket: $('basket'), basketList: $('basketList'),
-  basketCount: $('basketCount'), basketClear: $('basketClear'), basketInsert: $('basketInsert'),
-  autoOpen: $('autoOpen'),
-};
+const els = { q: $('q'), target: $('target'), status: $('status'), results: $('results') };
 
-const wb = excelWorkbook;
 let index = { items: [], vocab: [] };
 let target = null;                 // from wb.getTarget()
 let shown = [];                    // items in the list, in order
 let active = 0;
-let basket = [];
 let busy = false;
 let reloadTimer = null;
 let targetTimer = null;
@@ -47,20 +40,14 @@ const fmt = (n) => n.toLocaleString('en-US');
 
 // ---- catalog ----------------------------------------------------------------
 async function reloadCatalog() {
-  els.reload.disabled = true;
   setStatus('Loading price list…');
   try {
-    const t0 = performance.now();
     const rows = await wb.loadCatalog((done, total) => setStatus(`Loading price list… ${fmt(done)} / ${fmt(total)}`));
     index = buildIndex(rows);
-    const secs = ((performance.now() - t0) / 1000).toFixed(1);
     runSearch();
     if (index.items.length === 0) setStatus('The produkty sheet is empty.', true);
-    else if (!els.q.value) setStatus(`${fmt(index.items.length)} products loaded (${secs} s)`);
   } catch (e) {
     setStatus(e.message || String(e), true);
-  } finally {
-    els.reload.disabled = false;
   }
 }
 
@@ -70,10 +57,7 @@ function scheduleReload() {
 }
 
 // ---- target row -------------------------------------------------------------
-// Re-runs the search only when the row's category filter changed, so a
-// message such as "Inserted into row 35" stays visible.
-async function refreshTarget(forceSearch = false) {
-  const before = activeCategory();
+async function refreshTarget() {
   try {
     target = await wb.getTarget();
   } catch (e) {
@@ -83,8 +67,6 @@ async function refreshTarget(forceSearch = false) {
     return;
   }
   renderTarget();
-  if (!basket.length) els.basket.hidden = true; else renderBasket();
-  if (forceSearch || activeCategory() !== before) runSearch();
 }
 
 function scheduleTarget() {
@@ -92,59 +74,35 @@ function scheduleTarget() {
   targetTimer = setTimeout(refreshTarget, 150);
 }
 
-function activeCategory() {
-  if (!target || target.row === null || !els.useCategory.checked) return '';
-  return categoryKey(target.category) ? target.category : '';
-}
-
 function renderTarget() {
   els.target.innerHTML = '';
   if (!target) return;
   if (target.row === null) {
-    els.target.append(span(`No empty order row left on ${target.sheetName}.`, 'warn'));
+    els.target.append(span('All order rows are filled.', 'warn'));
     return;
   }
-  const row = target.row + 1;
-  els.target.append(
-    target.fromSelection ? 'Insert into selected row ' : 'Insert into first empty row ',
-    bold(String(row)),
-  );
-  if (target.filled) els.target.append(span(' (replaces its product)', 'warn'));
-  if (categoryKey(target.category)) {
-    els.target.append(' · category ', bold(target.category));
-    if (!els.useCategory.checked) els.target.append(' (filter off)');
-  }
+  els.target.append('Goes into row ', bold(String(target.row + 1)));
+  if (target.filled) els.target.append(span(' (replaces what is there)', 'warn'));
 }
 
 // ---- search & list ----------------------------------------------------------
 function runSearch() {
-  const query = els.q.value;
-  const category = activeCategory();
-  const r = search(index, query, { category, recent, limit: MAX_SHOWN });
+  const r = search(index, els.q.value, { recent, limit: MAX_SHOWN });
   shown = r.items.map((h) => h.item);
-  active = 0;
-  renderResults(r, query);
+  renderResults(r);
   if (index.items.length === 0 || busy) return;
   if (!r.tokens.length) {
-    const scope = category ? `category ${category}: ${fmt(r.inCategory)} products` : `${fmt(index.items.length)} products`;
-    setStatus(shown.length ? `Recently picked · ${scope}` : `Type a name or code, words in any order · ${scope}`);
+    setStatus(shown.length ? 'Recently picked' : `${fmt(index.items.length)} products. Type a name or code.`);
   } else if (r.total === 0) {
-    setStatus(category && r.inCategory === 0
-      ? `Category "${category}" has no products in the price list.`
-      : 'Nothing found' + (category ? ` in category "${category}"` : ''));
+    setStatus('Nothing found');
   } else {
-    let s = `${fmt(r.total)} found`;
-    if (r.total > shown.length) s += `, showing the first ${shown.length}: keep typing to narrow down`;
-    if (r.fuzzyUsed) s += ' · including similar words';
-    if (category) s += ` · category ${category}`;
-    setStatus(s);
+    setStatus(r.total > shown.length ? `${fmt(r.total)} found, showing the first ${shown.length}` : `${fmt(r.total)} found`);
   }
 }
 
-function renderResults(r, query) {
+function renderResults(r) {
   const ul = els.results;
   ul.innerHTML = '';
-  const frag = document.createDocumentFragment();
   r.items.forEach((h, k) => {
     const it = h.item;
     const li = document.createElement('li');
@@ -162,28 +120,17 @@ function renderResults(r, query) {
     const p = formatPrice(it.price);
     price.textContent = p ? `${p} Kč${it.unit ? ' / ' + it.unit : ''}` : it.unit;
 
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    const code = document.createElement('code');
-    code.textContent = it.codeText;
-    meta.append(code);
-    if (it.category) meta.append(' · ' + it.category);
+    const code = document.createElement('div');
+    code.className = 'meta';
+    code.append(Object.assign(document.createElement('code'), { textContent: it.codeText }));
 
-    const add = document.createElement('button');
-    add.type = 'button';
-    add.className = 'add';
-    add.textContent = '+ basket';
-    add.title = 'Add to basket (Shift+Enter)';
-    add.addEventListener('click', (e) => { e.stopPropagation(); addToBasket(it); });
-
-    li.append(name, price, meta, add);
+    li.append(name, price, code);
     li.addEventListener('click', () => pick(it));
     li.addEventListener('mousemove', () => { if (active !== k) setActive(k, false); });
-    frag.append(li);
+    ul.append(li);
   });
-  ul.append(frag);
   setActive(0, false);
-  if (!query && !r.items.length) ul.scrollTop = 0;
+  ul.scrollTop = 0;
 }
 
 function setActive(k, scroll = true) {
@@ -196,77 +143,19 @@ function setActive(k, scroll = true) {
 }
 
 // ---- writing ----------------------------------------------------------------
-const cellValues = (it) => ({ code: codeCellValue(it.code), name: nameCellValue(it.name) });
-
-function remember(items) {
-  for (const it of items) {
-    recent = [it.codeText, ...recent.filter((c) => c !== it.codeText)];
-  }
-  recent = recent.slice(0, MAX_RECENT);
-  store.set(RECENT_KEY, recent);
-}
-
 async function pick(it) {
   if (busy) return;
   busy = true;
   try {
-    const res = await wb.writeProducts([it], cellValues);
+    const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }));
     if (!res.written) { setStatus('Nowhere to insert: all order rows are filled.', true); return; }
-    remember([it]);
+    recent = [it.codeText, ...recent.filter((c) => c !== it.codeText)].slice(0, MAX_RECENT);
+    store.set(RECENT_KEY, recent);
     els.q.value = '';
     busy = false;
-    await refreshTarget(true);
+    runSearch();
+    await refreshTarget();
     setStatus(`Inserted into row ${res.rows[0] + 1}: ${it.name}`);
-  } catch (e) {
-    setStatus('Writing failed: ' + (e.message || e), true);
-  } finally {
-    busy = false;
-    els.q.focus();
-  }
-}
-
-function addToBasket(it) {
-  basket.push(it);
-  renderBasket();
-  els.q.select();
-  els.q.focus();
-}
-
-function renderBasket() {
-  els.basket.hidden = basket.length === 0;
-  els.basketCount.textContent = `(${basket.length})`;
-  els.basketList.innerHTML = '';
-  basket.forEach((it, k) => {
-    const li = document.createElement('li');
-    const code = document.createElement('code');
-    code.textContent = it.codeText;
-    const rm = document.createElement('button');
-    rm.type = 'button';
-    rm.textContent = '×';
-    rm.title = 'Remove';
-    rm.addEventListener('click', () => { basket.splice(k, 1); renderBasket(); });
-    li.append(rm, `${it.name} `, code);
-    els.basketList.append(li);
-  });
-  const free = target ? target.freeRows : 0;
-  els.basketInsert.textContent = `Insert ${basket.length} into empty rows` + (target ? ` (${free} empty)` : '');
-}
-
-async function insertBasket() {
-  if (busy || !basket.length) return;
-  busy = true;
-  try {
-    const res = await wb.writeProducts(basket, cellValues);
-    remember(basket.slice(0, res.written));
-    const rest = basket.slice(res.written);
-    const rows = res.rows.map((r) => r + 1);
-    basket = rest;
-    els.q.value = '';
-    busy = false;
-    await refreshTarget(true);
-    renderBasket();
-    if (rest.length) setStatus(`Inserted ${res.written}; no empty row left for ${rest.length}, they stay in the basket.`, true);
-    else setStatus(`Inserted ${res.written} products into rows ${rows[0]}–${rows[rows.length - 1]}.`);
   } catch (e) {
     setStatus('Writing failed: ' + (e.message || e), true);
   } finally {
@@ -284,7 +173,7 @@ function onKey(e) {
     case 'PageUp': setActive(active - 10); break;
     case 'Enter':
       if (!shown[active]) return;
-      if (e.shiftKey) addToBasket(shown[active]); else pick(shown[active]);
+      pick(shown[active]);
       break;
     case 'Escape':
       if (!els.q.value) return;
@@ -301,26 +190,8 @@ function span(text, cls) { const s = document.createElement('span'); s.className
 function bold(text) { const b = document.createElement('b'); b.textContent = text; return b; }
 
 async function start() {
-  els.useCategory.checked = store.get(USE_CATEGORY_KEY, true);
   els.q.addEventListener('input', runSearch);
   els.q.addEventListener('keydown', onKey);
-  els.reload.addEventListener('click', reloadCatalog);
-  els.useCategory.addEventListener('change', () => {
-    store.set(USE_CATEGORY_KEY, els.useCategory.checked);
-    renderTarget();
-    runSearch();
-    els.q.focus();
-  });
-  els.basketClear.addEventListener('click', () => { basket = []; renderBasket(); });
-  els.basketInsert.addEventListener('click', insertBasket);
-
-  try {
-    els.autoOpen.checked = wb.getAutoOpen();
-    els.autoOpen.addEventListener('change', () => wb.setAutoOpen(els.autoOpen.checked).catch((e) => setStatus(String(e.message || e), true)));
-  } catch {
-    els.autoOpen.parentElement.hidden = true;
-  }
-
   els.q.focus();
   await Promise.all([reloadCatalog(), refreshTarget()]);
   try {

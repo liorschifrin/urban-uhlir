@@ -10,33 +10,15 @@
 </head>
 <body>
   <header>
-    <div class="search">
-      <input id="q" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Search name or code…" aria-label="Search products"
-             aria-controls="results" aria-autocomplete="list">
-    </div>
+    <input id="q" type="search" autocomplete="off" spellcheck="false"
+           placeholder="Search name or code…" aria-label="Search products"
+           aria-controls="results" aria-autocomplete="list">
     <div class="target" id="target">Loading…</div>
-    <div class="options">
-      <label><input type="checkbox" id="useCategory" checked> Only the row's category</label>
-      <button type="button" id="reload" title="Read the produkty sheet again">Reload price list</button>
-    </div>
   </header>
 
   <div id="status" class="status" role="status"></div>
   <ul id="results" class="results" role="listbox" aria-label="Products found"></ul>
 
-  <section id="basket" class="basket" hidden>
-    <div class="basket-head">
-      <strong>Basket <span id="basketCount"></span></strong>
-      <button type="button" id="basketClear" class="link">Empty</button>
-    </div>
-    <ol id="basketList"></ol>
-    <button type="button" id="basketInsert" class="primary">Insert into empty rows</button>
-  </section>
-
-  <footer>
-    <span>↑ ↓ choose · Enter insert · Shift+Enter to basket · Esc clear</span>
-    <label><input type="checkbox" id="autoOpen"> Open with this workbook</label>
-  </footer>
+  <footer>Click a product, or use ↑ ↓ and Enter, to insert it · Esc clears</footer>
 </body>
 </html>
