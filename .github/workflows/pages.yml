@@ -1,0 +1,53 @@
+# Publishes the Excel add-in's panel (addin/web) to GitHub Pages, together
+# with a manifest that points there:
+#   https://liorschifrin.github.io/urban-uhlir/taskpane.html
+#   https://liorschifrin.github.io/urban-uhlir/manifest.xml  <- give this to users
+# Needs Settings -> Pages -> Source: GitHub Actions.
+name: Publish add-in
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'addin/web/**'
+      - 'addin/manifest.xml'
+      - 'addin/scripts/make-manifest.mjs'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test
+        working-directory: addin
+        run: node --test test/*.test.mjs
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Build the site
+        run: |
+          node addin/scripts/make-manifest.mjs "${{ steps.pages.outputs.base_url }}/"
+          mkdir _site
+          cp -R addin/web/. _site/
+          cp addin/manifest-hosted.xml _site/manifest.xml
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

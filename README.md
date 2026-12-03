@@ -194,13 +194,14 @@ After changing the panel's files, close and reopen the panel (or right-click it 
 
 The local server is only for testing: the panel is just static files, so any https host works and users only receive the manifest file.
 
-**GitHub Pages:** publish the contents of `addin/web/` (e.g. an Actions workflow that uploads `addin/web` with `actions/upload-pages-artifact` and `actions/deploy-pages`, or a `gh-pages` branch containing those files), then:
+**GitHub Pages (set up).** The **Publish add-in** workflow (`.github/workflows/pages.yml`) runs the add-in tests and publishes `addin/web/` whenever it changes on `main`, together with a manifest that points there:
 
-```sh
-npm run manifest -- https://liorschifrin.github.io/urban-uhlir/
-```
+- Panel: https://liorschifrin.github.io/urban-uhlir/taskpane.html
+- Manifest for users: https://liorschifrin.github.io/urban-uhlir/manifest.xml
 
-and give users `addin/manifest-hosted.xml` to sideload as above (on Windows, a shared folder or the Microsoft 365 admin center's **Integrated apps** can deploy it to everyone). Pages on a private repository needs a paid GitHub plan; the files contain no price data, only code. Users then need no Node.js, certificate or server, and updates reach them when the hosted files change.
+Give users that manifest to sideload as above (on Windows, the Microsoft 365 admin center's **Integrated apps** can also deploy it to everyone). They need no Node.js, certificate or server, and changes reach them when the hosted files change (Excel may cache the panel until it is restarted). It needs **Settings → Pages → Source: GitHub Actions** once; **Actions → Publish add-in → Run workflow** publishes by hand.
+
+For another host: `npm run manifest -- https://<host>/<path>/` writes `addin/manifest-hosted.xml` pointing there; publish the contents of `addin/web/` at that address.
 
 ## Editing the macros
 
