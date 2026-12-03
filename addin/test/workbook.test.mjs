@@ -128,3 +128,12 @@ test('after a pick the selection skips filled rows', async () => {
   await wbApi.writeProducts([PRODUCTS[0]], cellValues);
   assert.deepEqual([wb.active.row, wb.active.col], [35, 2]);
 });
+
+test('after filling the last free row the selection leaves the order lines', async () => {
+  for (let r = 33; r < 82; r++) { kalk.set(r, 1, 1001); kalk.set(r, 2, 'Závěs naložený'); }
+  wb.select('kalkulace', 82, 2);
+  const res = await wbApi.writeProducts([PRODUCTS[0]], cellValues);
+  assert.deepEqual(res, { written: 1, rows: [82] });
+  assert.equal(wb.active.row, 83);                         // below ProductEntry
+  assert.equal((await wbApi.getTarget()).row, null);       // "all order rows are filled", no silent replace
+});

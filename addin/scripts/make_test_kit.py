@@ -19,6 +19,8 @@ The test workbook is the template with its sample products, without macros
 when the file opens. Only the standard library is used, so it runs in CI.
 """
 import argparse
+import csv
+import html
 import io
 import re
 import zipfile
@@ -52,7 +54,9 @@ WEBEXTENSION_XML = (
     'id="{{{guid}}}">'
     # store="developer" + storeType="Registry" = a sideloaded add-in (Mac wef folder, Windows registry).
     '<we:reference id="{id}" version="{version}" store="developer" storeType="Registry"/>'
-    '<we:alternateReferences/><we:properties/><we:bindings/>'
+    # The property Microsoft documents for opening the pane with the document.
+    '<we:alternateReferences/><we:properties>'
+    '<we:property name="Office.AutoShowTaskpaneWithDocument" value="true"/></we:properties><we:bindings/>'
     '<we:snapshot xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>'
     '</we:webextension>'
 )
@@ -69,21 +73,55 @@ ROOT_REL_ADD = (
 )
 
 
-TEMPLATE_MAX_PRODUCTS = 200   # same limit as update_workbook.py: more means real data
+SAMPLE_CSV = ROOT / 'excel' / 'sample_products.csv'
 
 
-def product_rows(workbook: Path) -> int:
-    """Rows in the produkty sheet, from its <dimension> (header excluded)."""
+def produkty_cells(workbook: Path):
+    """{(row, column letter): text} for the produkty sheet (shared and inline strings, numbers)."""
     with zipfile.ZipFile(workbook) as z:
         wbxml = z.read('xl/workbook.xml').decode('utf-8')
         rels = z.read('xl/_rels/workbook.xml.rels').decode('utf-8')
         rid = re.search(r'<sheet [^>]*name="produkty"[^>]*r:id="([^"]+)"', wbxml).group(1)
-        target = re.search(rf'<Relationship [^>]*Id="{rid}"[^>]*Target="([^"]+)"', rels)
-        if target is None:
-            target = re.search(rf'<Relationship [^>]*Target="([^"]+)"[^>]*Id="{rid}"', rels)
-        sheet = z.read('xl/' + target.group(1).lstrip('/').removeprefix('xl/')).decode('utf-8')
-    dim = re.search(r'<dimension ref="[A-Z]+\d+(?::[A-Z]+(\d+))?"', sheet)
-    return int(dim.group(1)) - 1 if dim and dim.group(1) else 0
+        rel = next(m for m in re.finditer(r'<Relationship [^>]*>', rels) if f'Id="{rid}"' in m.group(0))
+        target = re.search(r'Target="([^"]+)"', rel.group(0)).group(1)
+        sheet = z.read('xl/' + target.lstrip('/').removeprefix('xl/')).decode('utf-8')
+        shared = []
+        if 'xl/sharedStrings.xml' in z.namelist():
+            for si in re.findall(r'<si>(.*?)</si>', z.read('xl/sharedStrings.xml').decode('utf-8'), flags=re.S):
+                shared.append(html.unescape(''.join(re.findall(r'<t[^>]*>(.*?)</t>', si, flags=re.S))))
+    cells = {}
+    for m in re.finditer(r'<c r="([A-Z]+)(\d+)"([^>]*?)(?:/>|>(.*?)</c>)', sheet, flags=re.S):
+        col, row, attrs, body = m.group(1), int(m.group(2)), m.group(3), m.group(4) or ''
+        v = re.search(r'<v>(.*?)</v>', body, flags=re.S)
+        if 't="s"' in attrs and v:
+            cells[(row, col)] = shared[int(v.group(1))]
+        elif 't="inlineStr"' in attrs:
+            cells[(row, col)] = html.unescape(''.join(re.findall(r'<t[^>]*>(.*?)</t>', body, flags=re.S)))
+        elif v:
+            cells[(row, col)] = html.unescape(v.group(1))
+    return cells
+
+
+def check_sample_only(workbook: Path):
+    """The public kit may only hold the sample products: every produkty row must be one of
+    excel/sample_products.csv, with the same code, name and price."""
+    with SAMPLE_CSV.open(encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.reader(f))[1:]
+    norm = lambda s: re.sub(r'\s+', '', str(s)).replace(',', '.')
+    allowed = {(norm(r[3]), r[4].strip(), norm(r[8])) for r in rows}
+    cells = produkty_cells(workbook)
+    for row in sorted({r for r, _ in cells if r > 1}):
+        code, name, price = cells.get((row, 'D'), ''), cells.get((row, 'E'), ''), cells.get((row, 'I'), '')
+        if not (code or name or price):
+            continue
+        try:
+            price = norm(f'{float(norm(price)):.2f}')
+        except ValueError:
+            price = norm(price)
+        if (norm(code), name.strip(), price) not in allowed:
+            raise SystemExit(f'{workbook}: produkty row {row} ({code} {name!r}) is not one of the sample products in '
+                             f'{SAMPLE_CSV.name}. The public kit must only have sample data; reset the template '
+                             'with make_template.py before publishing.')
 
 
 def manifest_info(manifest: str):
@@ -161,9 +199,8 @@ def main():
     if 'localhost' in manifest:
         raise SystemExit(f'{args.manifest} still points to localhost: make a hosted manifest first.')
     addin_id, version = manifest_info(manifest)
-    if not full and product_rows(TEMPLATE) > TEMPLATE_MAX_PRODUCTS:
-        raise SystemExit(f'{TEMPLATE} holds more than {TEMPLATE_MAX_PRODUCTS} products: the public kit must only '
-                         'have sample data. Reset the template (make_template.py) before publishing.')
+    if not full:
+        check_sample_only(TEMPLATE)
     instructions = instructions_for((KIT / 'install.html').read_text(encoding='utf-8'), full)
     workbook = test_workbook(args.workbook or TEMPLATE, addin_id, version)
 

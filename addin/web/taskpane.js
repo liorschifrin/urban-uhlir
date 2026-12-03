@@ -19,6 +19,7 @@ let shown = [];                    // items in the list, in order
 let active = 0;
 let busy = false;
 let stale = false;                 // produkty changed and the reload hasn't finished
+let catalogGen = 0;                // bumped on every produkty change; only the latest reload counts
 let reloadTimer = null;
 let targetTimer = null;
 
@@ -41,9 +42,11 @@ const fmt = (n) => n.toLocaleString('en-US');
 
 // ---- catalog ----------------------------------------------------------------
 async function reloadCatalog() {
+  const gen = catalogGen;
   setStatus('Loading price list…');
   try {
     const rows = await wb.loadCatalog((done, total) => setStatus(`Loading price list… ${fmt(done)} / ${fmt(total)}`));
+    if (gen !== catalogGen) return;              // produkty changed again meanwhile: the next reload wins
     index = buildIndex(rows);
     stale = false;
     runSearch();
@@ -55,6 +58,7 @@ async function reloadCatalog() {
 
 function scheduleReload() {
   stale = true;                                    // old results may hold old codes
+  catalogGen += 1;
   setStatus('The price list changed. Reloading…');
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(reloadCatalog, 1500);   // a paste fires many change events
@@ -150,9 +154,15 @@ function setActive(k, scroll = true) {
 async function pick(it) {
   if (busy) return;
   if (stale) { setStatus('The price list is reloading. Try again in a moment.', true); return; }
+  if (!target || target.row === null) {            // no target shown yet (or no free row): look again first
+    await refreshTarget();
+    if (target && target.row !== null) setStatus('Check the row shown above, then pick again.', true);
+    else if (target) setStatus('Nowhere to insert: all order rows are filled.', true);
+    return;
+  }
   busy = true;
   try {
-    const expected = target && target.row !== null ? { row: target.row, filled: target.filled } : null;
+    const expected = { row: target.row, filled: target.filled };
     const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }), true, expected);
     if (res.changed) {
       busy = false;

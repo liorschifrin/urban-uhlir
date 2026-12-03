@@ -124,7 +124,10 @@ export async function writeProducts(products, cellValues, moveToNext = true, exp
     if (moveToNext && used.length) {
       const last = used[used.length - 1];
       const next = info.rows.find((x) => x.row > last && x.empty);   // never onto a filled row
-      if (next) info.ws.getRangeByIndexes(next.row, info.column, 1, 1).select();
+      // No empty row below: step out of the order lines, so the next pick can't
+      // silently replace the product just inserted.
+      const row = next ? next.row : info.rows[info.rows.length - 1].row + 1;
+      info.ws.getRangeByIndexes(row, info.column, 1, 1).select();
     }
     await ctx.sync();
     return { written: used.length, rows: used };
