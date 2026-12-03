@@ -18,6 +18,7 @@ let target = null;                 // from wb.getTarget()
 let shown = [];                    // items in the list, in order
 let active = 0;
 let busy = false;
+let stale = false;                 // produkty changed and the reload hasn't finished
 let reloadTimer = null;
 let targetTimer = null;
 
@@ -44,6 +45,7 @@ async function reloadCatalog() {
   try {
     const rows = await wb.loadCatalog((done, total) => setStatus(`Loading price list… ${fmt(done)} / ${fmt(total)}`));
     index = buildIndex(rows);
+    stale = false;
     runSearch();
     if (index.items.length === 0) setStatus('The produkty sheet is empty.', true);
   } catch (e) {
@@ -52,6 +54,8 @@ async function reloadCatalog() {
 }
 
 function scheduleReload() {
+  stale = true;                                    // old results may hold old codes
+  setStatus('The price list changed. Reloading…');
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(reloadCatalog, 1500);   // a paste fires many change events
 }
@@ -145,9 +149,17 @@ function setActive(k, scroll = true) {
 // ---- writing ----------------------------------------------------------------
 async function pick(it) {
   if (busy) return;
+  if (stale) { setStatus('The price list is reloading. Try again in a moment.', true); return; }
   busy = true;
   try {
-    const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }));
+    const expected = target && target.row !== null ? { row: target.row, filled: target.filled } : null;
+    const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }), true, expected);
+    if (res.changed) {
+      busy = false;
+      await refreshTarget();
+      setStatus('The selected row changed. Check the row shown above and pick again.', true);
+      return;
+    }
     if (!res.written) { setStatus('Nowhere to insert: all order rows are filled.', true); return; }
     recent = [it.codeText, ...recent.filter((c) => c !== it.codeText)].slice(0, MAX_RECENT);
     store.set(RECENT_KEY, recent);

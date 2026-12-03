@@ -98,12 +98,18 @@ export async function getTarget() {
 // One product goes to the target row (replacing what the selected row holds).
 // Several (the basket) go to consecutive empty lines from the selected row
 // down, never over a filled one; fewer are written when the lines run out.
-export async function writeProducts(products, cellValues, moveToNext = true) {
+// expected ({row, filled}, from getTarget): what the pane showed. When a single
+// pick would land elsewhere, or on a row that has filled up since, nothing is
+// written and {written: 0, changed: true} comes back, so the pane can refresh.
+export async function writeProducts(products, cellValues, moveToNext = true, expected = null) {
   return Excel.run(async (ctx) => {
     const info = await entryInfo(ctx);
     let slots;
     if (products.length === 1) {
       const first = info.activeRow || info.rows.find((x) => x.empty);
+      if (expected && (!first || first.row !== expected.row || (!expected.filled && !first.empty))) {
+        return { written: 0, rows: [], changed: true };
+      }
       slots = first ? [first] : [];
     } else {
       const from = info.activeRow ? info.activeRow.row : -1;
@@ -117,7 +123,7 @@ export async function writeProducts(products, cellValues, moveToNext = true) {
     });
     if (moveToNext && used.length) {
       const last = used[used.length - 1];
-      const next = info.rows.find((x) => x.row > last && x.empty) || info.rows.find((x) => x.row === last + 1);
+      const next = info.rows.find((x) => x.row > last && x.empty);   // never onto a filled row
       if (next) info.ws.getRangeByIndexes(next.row, info.column, 1, 1).select();
     }
     await ctx.sync();

@@ -109,3 +109,22 @@ test('auto-open setting', async () => {
   await wbApi.setAutoOpen(false);
   assert.equal(wbApi.getAutoOpen(), false);
 });
+
+test('a pick stops when the selection moved since the pane showed its target', async () => {
+  kalk.set(34, 1, 1001); kalk.set(34, 2, 'Závěs naložený');
+  const shown = await wbApi.getTarget();                 // row 33, the first empty one
+  wb.select('kalkulace', 34, 2);                           // then the user clicks the filled row 35
+  const res = await wbApi.writeProducts([PRODUCTS[2]], cellValues, true, { row: shown.row, filled: shown.filled });
+  assert.deepEqual(res, { written: 0, rows: [], changed: true });
+  assert.equal(kalk.get(34, 1), 1001);                     // untouched
+  const again = await wbApi.getTarget();
+  const ok = await wbApi.writeProducts([PRODUCTS[2]], cellValues, true, { row: again.row, filled: again.filled });
+  assert.deepEqual(ok, { written: 1, rows: [34] });          // after a refresh the replace goes through
+});
+
+test('after a pick the selection skips filled rows', async () => {
+  kalk.set(34, 1, 1001); kalk.set(34, 2, 'Závěs naložený');
+  wb.select('kalkulace', 33, 2);
+  await wbApi.writeProducts([PRODUCTS[0]], cellValues);
+  assert.deepEqual([wb.active.row, wb.active.col], [35, 2]);
+});

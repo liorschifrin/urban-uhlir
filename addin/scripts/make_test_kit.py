@@ -69,6 +69,23 @@ ROOT_REL_ADD = (
 )
 
 
+TEMPLATE_MAX_PRODUCTS = 200   # same limit as update_workbook.py: more means real data
+
+
+def product_rows(workbook: Path) -> int:
+    """Rows in the produkty sheet, from its <dimension> (header excluded)."""
+    with zipfile.ZipFile(workbook) as z:
+        wbxml = z.read('xl/workbook.xml').decode('utf-8')
+        rels = z.read('xl/_rels/workbook.xml.rels').decode('utf-8')
+        rid = re.search(r'<sheet [^>]*name="produkty"[^>]*r:id="([^"]+)"', wbxml).group(1)
+        target = re.search(rf'<Relationship [^>]*Id="{rid}"[^>]*Target="([^"]+)"', rels)
+        if target is None:
+            target = re.search(rf'<Relationship [^>]*Target="([^"]+)"[^>]*Id="{rid}"', rels)
+        sheet = z.read('xl/' + target.group(1).lstrip('/').removeprefix('xl/')).decode('utf-8')
+    dim = re.search(r'<dimension ref="[A-Z]+\d+(?::[A-Z]+(\d+))?"', sheet)
+    return int(dim.group(1)) - 1 if dim and dim.group(1) else 0
+
+
 def manifest_info(manifest: str):
     addin_id = re.search(r'<Id>([^<]+)</Id>', manifest).group(1).strip()
     version = re.search(r'<Version>([^<]+)</Version>', manifest).group(1).strip()
@@ -78,6 +95,9 @@ def manifest_info(manifest: str):
 def test_workbook(template: Path, addin_id: str, version: str) -> bytes:
     """The template as a macro-free .xlsx whose add-in panel opens with the file."""
     out = io.BytesIO()
+    with zipfile.ZipFile(template) as src:
+        if any(n.startswith('xl/webextensions/') for n in src.namelist()):
+            raise SystemExit(f'{template} already has add-in parts (a test workbook?). Use a workbook from the app or update_workbook.py.')
     with zipfile.ZipFile(template) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             name = info.filename
@@ -141,6 +161,9 @@ def main():
     if 'localhost' in manifest:
         raise SystemExit(f'{args.manifest} still points to localhost: make a hosted manifest first.')
     addin_id, version = manifest_info(manifest)
+    if not full and product_rows(TEMPLATE) > TEMPLATE_MAX_PRODUCTS:
+        raise SystemExit(f'{TEMPLATE} holds more than {TEMPLATE_MAX_PRODUCTS} products: the public kit must only '
+                         'have sample data. Reset the template (make_template.py) before publishing.')
     instructions = instructions_for((KIT / 'install.html').read_text(encoding='utf-8'), full)
     workbook = test_workbook(args.workbook or TEMPLATE, addin_id, version)
 
