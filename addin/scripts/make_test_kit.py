@@ -147,22 +147,32 @@ def manifest_info(manifest: str):
     return addin_id, version
 
 
+def order_rows(workbook: Path) -> str:
+    """The ProductEntry rows as text for the instructions, e.g. "34 to 83"."""
+    with zipfile.ZipFile(workbook) as z:
+        wbxml = z.read('xl/workbook.xml').decode('utf-8')
+    m = re.search(r'<definedName [^>]*name="ProductEntry"[^>]*>[^<]*?\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)<', wbxml)
+    if not m:
+        raise SystemExit(f'{workbook} has no ProductEntry range: the panel needs one.')
+    return f'{m.group(1)} to {m.group(2)}'
+
+
 def test_workbook(template: Path, addin_id: str, version: str) -> bytes:
-    """The template as a macro-free .xlsx whose add-in panel opens with the file."""
+    """The workbook as a macro-free .xlsx whose add-in panel opens with the file.
+    A workbook saved from Excel with the add-in already has add-in parts: they are
+    replaced by a fresh reference (current version, opens with the file)."""
     out = io.BytesIO()
-    with zipfile.ZipFile(template) as src:
-        if any(n.startswith('xl/webextensions/') for n in src.namelist()):
-            raise SystemExit(f'{template} already has add-in parts (a test workbook?). Use a workbook from the app or update_workbook.py.')
     with zipfile.ZipFile(template) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             name = info.filename
-            if name.startswith('xl/vbaProject'):
-                continue                                  # the macros
+            if name.startswith('xl/vbaProject') or name.startswith('xl/webextensions/'):
+                continue                                  # the macros; any old add-in reference
             data = src.read(name)
             if name == '[Content_Types].xml':
                 s = data.decode('utf-8')
                 s = s.replace(XLSM_MAIN, XLSX_MAIN)
                 s = re.sub(r'<Default Extension="bin" ContentType="application/vnd\.ms-office\.vbaProject"/>', '', s)
+                s = re.sub(r'<Override [^>]*PartName="/xl/webextensions/[^"]*"[^>]*/>', '', s)
                 s = s.replace('</Types>', CONTENT_TYPES_ADD + '</Types>')
                 data = s.encode('utf-8')
             elif name == 'xl/_rels/workbook.xml.rels':
@@ -171,6 +181,7 @@ def test_workbook(template: Path, addin_id: str, version: str) -> bytes:
                 data = s.encode('utf-8')
             elif name == '_rels/.rels':
                 s = data.decode('utf-8')
+                s = re.sub(r'<Relationship [^>]*relationships/webextensiontaskpanes"[^>]*/>', '', s)
                 s = s.replace('</Relationships>', ROOT_REL_ADD + '</Relationships>')
                 data = s.encode('utf-8')
             elif name == 'docProps/core.xml':
@@ -218,14 +229,24 @@ def main():
     addin_id, version = manifest_info(manifest)
     if not full:
         check_sample_only(TEMPLATE)
+    source = args.workbook or TEMPLATE
     instructions = instructions_for((KIT / 'install.html').read_text(encoding='utf-8'), full)
-    workbook = test_workbook(args.workbook or TEMPLATE, addin_id, version)
+    instructions = instructions.replace('{{ORDER_ROWS}}', order_rows(source))
+    workbook = test_workbook(source, addin_id, version)
 
     args.out.mkdir(parents=True, exist_ok=True)
     if not full:
         (args.out / 'index.html').write_text(instructions, encoding='utf-8')
     zip_path = args.out / ('test-kit-full.zip' if full else 'test-kit.zip')
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
+        writestr = z.writestr
+
+        def readable(name, data):                     # rw-r--r-- when unzipped on a Mac
+            info = zipfile.ZipInfo(name, date_time=__import__('time').localtime()[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            writestr(info, data)
+        z.writestr = readable
         z.writestr(f'{KIT_FOLDER}/Instructions.html', instructions)
         z.writestr(f'{KIT_FOLDER}/manifest.xml', manifest)
         z.writestr(f'{KIT_FOLDER}/{WORKBOOK_NAME}', workbook)
