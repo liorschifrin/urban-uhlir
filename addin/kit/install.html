@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Product Search test kit</title>
+<title>Urban Uhlíř Product Search: test kit</title>
+<link rel="icon" href="https://liorschifrin.github.io/urban-uhlir/assets/icon-32.png">
 <style>
   :root {
     --bg: #f7f7f5; --card: #ffffff; --fg: #1f1f1f; --muted: #5f6368; --line: #e3e3e0;
@@ -19,7 +20,8 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif; }
   main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
-  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+  h1 { display: flex; align-items: center; gap: 12px; font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+  h1 img { width: 48px; height: 48px; flex: none; }
   h2 { font-size: 20px; margin: 0 0 12px; }
   h3 { font-size: 16px; margin: 20px 0 6px; }
   p { margin: 0 0 12px; }
@@ -49,8 +51,8 @@
 </head>
 <body>
 <main>
-  <h1>Product Search for Excel: test kit</h1>
-  <p class="lead">A side panel in Excel that searches the Démos price list and puts the product you pick into the order sheet. Setting it up takes about 2 minutes and installs no program.</p>
+  <h1><img src="https://liorschifrin.github.io/urban-uhlir/assets/icon-64.png" alt="" onerror="this.remove()">Urban Uhlíř Product Search: test kit</h1>
+  <p class="lead">Urban Uhlíř's own side panel for Excel. It searches the Démos price list and puts the product you pick into the order sheet. Setting it up takes about 2 minutes and installs no program.</p>
 
   <section>
     <h2>You need</h2>
@@ -84,7 +86,7 @@
         <li>If Excel is open, quit it completely: <kbd>⌘</kbd> <kbd>Q</kbd>.</li>
         <li>Open <strong>Product Search test.xlsx</strong> from the kit folder. The search panel appears on the right.</li>
       </ol>
-      <p class="muted">Panel not there? In Excel, go to <strong>Home → Add-ins</strong>, and under <strong>Developer Add-ins</strong> choose <strong>Démos Product Search</strong>.</p>
+      <p class="muted">Panel not there? In Excel, go to <strong>Home → Add-ins</strong>, and under <strong>Developer Add-ins</strong> choose <strong>Urban Uhlíř Product Search</strong>.</p>
     </div>
 
     <div id="win" role="tabpanel" aria-labelledby="tab-win" hidden>
@@ -99,7 +101,7 @@
         <li>If Excel is open, close it completely.</li>
         <li>Open <strong>Product Search test.xlsx</strong> from the same folder. If a yellow bar says <strong>Protected View</strong>, click <strong>Enable Editing</strong>. The search panel appears on the right.</li>
       </ol>
-      <p class="muted">Panel not there? In Excel, go to <strong>Home → Add-ins</strong> and look for <strong>Démos Product Search</strong> (it may be under <strong>Developer Add-ins</strong> or <strong>My Add-ins</strong>).</p>
+      <p class="muted">Panel not there? In Excel, go to <strong>Home → Add-ins</strong> and look for <strong>Urban Uhlíř Product Search</strong> (it may be under <strong>Developer Add-ins</strong> or <strong>My Add-ins</strong>).</p>
       <p class="muted">The installer changes one setting for your Windows user: it tells Excel where the add-in file is. It needs no administrator password.</p>
     </div>
   </section>
@@ -113,13 +115,13 @@
           <li><code>zaves</code> (finds “Závěs”)</li>
           <li><code>uchytka 160</code></li>
           <li><code>dtd bila</code></li>
-          <li>a product code, such as <code>990013</code></li>
+          <li>a product code<!--SAMPLE-->, such as <code>990013</code><!--/SAMPLE--></li>
         </ul>
       </li>
       <li><strong>Click</strong> a result, or move with <kbd>↑</kbd> <kbd>↓</kbd> and press <kbd>Enter</kbd>. The code and name go into the row, and the price and totals fill in by themselves.</li>
       <li>The panel then moves to the next row, so you can keep typing. <kbd>Esc</kbd> clears the search box.</li>
     </ol>
-    <p class="muted">The test workbook has 20 sample products only (their names start with “UKÁZKA”). In a real workbook the panel searches the full price list.</p>
+    <!--SAMPLE--><p class="muted">The test workbook has 20 sample products only (their names start with “UKÁZKA”). In a real workbook the panel searches the full price list.</p><!--/SAMPLE-->
   </section>
 
   <section>
@@ -135,7 +137,7 @@
     <h3>“Sorry, we can't load the add-in”</h3>
     <p>Check the internet connection, then quit Excel completely and open the workbook again.</p>
     <h3>The panel doesn't open by itself</h3>
-    <p>Open it from <strong>Home → Add-ins → Démos Product Search</strong>. If it isn't listed, repeat step 2 and make sure Excel was fully closed before you reopened it.</p>
+    <p>Open it from <strong>Home → Add-ins → Urban Uhlíř Product Search</strong>. If it isn't listed, repeat step 2 and make sure Excel was fully closed before you reopened it.</p>
     <h3>The panel says a sheet or range is missing</h3>
     <p>The panel only works in the kalkulace workbooks (they have a <strong>produkty</strong> sheet). Use the test workbook from the kit.</p>
   </section>

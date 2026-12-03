@@ -1,9 +1,9 @@
 @echo off
-rem Installs the Demos Product Search add-in for Excel, for this Windows user only.
+rem Installs the Urban Uhlir Product Search add-in for Excel, for this Windows user only.
 rem It adds one registry entry that tells Excel where manifest.xml is.
 setlocal
 set "MANIFEST=%~dp0manifest.xml"
-title Install Demos Product Search
+title Install Urban Uhlir Product Search
 
 echo "%~dp0" | find /i "\AppData\Local\Temp\" >nul && goto inzip
 if not exist "%MANIFEST%" goto missing
@@ -12,7 +12,7 @@ reg add "HKCU\Software\Microsoft\Office\16.0\WEF\Developer" /v "{{ADDIN_ID}}" /t
 if errorlevel 1 goto failed
 
 echo.
-echo  Done. The Product Search add-in is installed for Excel.
+echo  Done. The Urban Uhlir Product Search add-in is installed for Excel.
 echo.
 echo  Next:
 echo    1. Close Excel completely if it is open.

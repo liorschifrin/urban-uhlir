@@ -10,11 +10,11 @@
            xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
            xsi:type="TaskPaneApp">
   <Id>91306e96-caa3-4c64-a74a-d2abe528229b</Id>
-  <Version>1.0.1.0</Version>
+  <Version>1.0.2.0</Version>
   <ProviderName>Urban Uhlíř</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
-  <DisplayName DefaultValue="Démos Product Search"/>
-  <Description DefaultValue="Search the Démos price list and insert products into the kalkulace sheet."/>
+  <DisplayName DefaultValue="Urban Uhlíř Product Search"/>
+  <Description DefaultValue="Urban Uhlíř's search panel: find products in the Démos price list and insert them into the kalkulace sheet."/>
   <IconUrl DefaultValue="https://localhost:3000/assets/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:3000/assets/icon-64.png"/>
   <SupportUrl DefaultValue="https://github.com/liorschifrin/urban-uhlir"/>
@@ -80,11 +80,11 @@
         <bt:Url id="Taskpane.Url" DefaultValue="https://localhost:3000/taskpane.html"/>
       </bt:Urls>
       <bt:ShortStrings>
-        <bt:String id="Group.Label" DefaultValue="Démos"/>
+        <bt:String id="Group.Label" DefaultValue="Urban Uhlíř"/>
         <bt:String id="Button.Label" DefaultValue="Product Search"/>
       </bt:ShortStrings>
       <bt:LongStrings>
-        <bt:String id="Button.Tooltip" DefaultValue="Opens a panel for searching the price list and inserting products into kalkulace."/>
+        <bt:String id="Button.Tooltip" DefaultValue="Opens Urban Uhlíř's panel for searching the Démos price list and inserting products into kalkulace."/>
       </bt:LongStrings>
     </Resources>
   </VersionOverrides>

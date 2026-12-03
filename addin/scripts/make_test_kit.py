@@ -2,6 +2,10 @@
 
     python addin/scripts/make_test_kit.py --manifest addin/manifest-hosted.xml --out <folder>
 
+With --workbook <a full workbook from the app> it makes a private kit instead
+(test-kit-full.zip, no index.html) whose test workbook has the whole price
+list. That one has the account's prices: share it privately, never publish it.
+
 Writes into <folder>:
   index.html                 the instructions page (from addin/kit/install.html)
   test-kit.zip               everything a tester needs, in one folder:
@@ -112,27 +116,46 @@ def windows_script(name: str, addin_id: str) -> bytes:
     return text.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')   # cmd wants CRLF
 
 
+FULL_NOTE = ('<p class="muted">This test workbook has the whole D\u00e9mos price list with your '
+             'prices. Please don\'t share it outside the company.</p>')
+
+
+def instructions_for(html: str, full: bool) -> str:
+    """The instructions page; the full-list kit drops the sample-product notes."""
+    if not full:
+        return html.replace('<!--SAMPLE-->', '').replace('<!--/SAMPLE-->', '')
+    html = re.sub(r'<!--SAMPLE--><p.*?<!--/SAMPLE-->', FULL_NOTE, html, flags=re.S)
+    return re.sub(r'<!--SAMPLE-->.*?<!--/SAMPLE-->', '', html, flags=re.S)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--manifest', required=True, type=Path, help='the hosted manifest (from make-manifest.mjs)')
-    ap.add_argument('--out', required=True, type=Path, help='folder to write index.html and test-kit.zip into')
+    ap.add_argument('--out', required=True, type=Path, help='folder to write the kit into')
+    ap.add_argument('--workbook', type=Path,
+                    help='a full workbook (.xlsm or .xlsx from the app) for a private kit; default: the template')
     args = ap.parse_args()
+    full = args.workbook is not None
 
     manifest = args.manifest.read_text(encoding='utf-8')
     if 'localhost' in manifest:
         raise SystemExit(f'{args.manifest} still points to localhost: make a hosted manifest first.')
     addin_id, version = manifest_info(manifest)
-    instructions = (KIT / 'install.html').read_text(encoding='utf-8')
+    instructions = instructions_for((KIT / 'install.html').read_text(encoding='utf-8'), full)
+    workbook = test_workbook(args.workbook or TEMPLATE, addin_id, version)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / 'index.html').write_text(instructions, encoding='utf-8')
-    with zipfile.ZipFile(args.out / 'test-kit.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+    if not full:
+        (args.out / 'index.html').write_text(instructions, encoding='utf-8')
+    zip_path = args.out / ('test-kit-full.zip' if full else 'test-kit.zip')
+    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr(f'{KIT_FOLDER}/Instructions.html', instructions)
         z.writestr(f'{KIT_FOLDER}/manifest.xml', manifest)
-        z.writestr(f'{KIT_FOLDER}/{WORKBOOK_NAME}', test_workbook(TEMPLATE, addin_id, version))
+        z.writestr(f'{KIT_FOLDER}/{WORKBOOK_NAME}', workbook)
         z.writestr(f'{KIT_FOLDER}/Install for Windows.cmd', windows_script('Install for Windows.cmd', addin_id))
         z.writestr(f'{KIT_FOLDER}/Uninstall for Windows.cmd', windows_script('Uninstall for Windows.cmd', addin_id))
-    print(f'Wrote {args.out / "index.html"} and {args.out / "test-kit.zip"} (add-in {addin_id}, version {version})')
+    print(f'Wrote {zip_path}' + ('' if full else f' and {args.out / "index.html"}')
+          + f' (add-in {addin_id}, version {version})')
 
 
 if __name__ == '__main__':
