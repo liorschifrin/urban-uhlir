@@ -8,12 +8,14 @@ Downloads the Démos price list as CSV and puts it into the `kalkulace` workbook
 |---|---|
 | `app.py` | Desktop app (Mac and Windows) for downloading and creating workbooks |
 | `download_categories.py` | Downloads Démos categories 2, 3 and 4 into one combined CSV |
-| `update_workbook.py` | Copies the empty template and fills its `produkty` tab from that CSV |
-| `excel/Example Search Enabled.xlsm` | **Empty template**: the product-search workbook with macros and formulas but no products |
-| `make_empty_template.py` | Rebuilds the empty template from a workbook that contains products |
-| `vba/` | The workbook's macros as text, for reading and reviewing changes |
-| `export_vba.py` | Re-exports `vba/` from the template after macros change in Excel |
+| `update_workbook.py` | Copies a template and fills its `produkty` tab from that CSV |
+| `excel/*.xlsm` | **Templates**: product-search workbooks with macros, formulas and 20 sample products |
+| `excel/sample_products.csv` | The sample products every template gets |
+| `make_template.py` | Makes a template from any workbook (e.g. a filled one), with the sample products |
+| `vba/<template name>/` | Each template's macros as text, for reading and reviewing changes |
+| `export_vba.py` | Re-exports `vba/` from the templates after macros change in Excel |
 | `build_app.py`, `.github/workflows/build-app.yml` | Package the app as a Mac `.app` and Windows `.exe` |
+| `addin/` | Excel add-in: a side panel for searching products and filling `kalkulace` (see "Search panel") |
 | `DEMOS_EXPORT_CONTEXT.md` | Notes on how the Démos website's export works |
 
 Downloaded CSVs (`Demos_recursive_*/`), generated workbooks (`output/`) and `.env` are not committed. The supplier's price list never goes into git; anyone with an account can download it again.
@@ -46,30 +48,66 @@ python app.py          # add --dev for developer mode
 The window has three steps:
 
 1. **Price list from Démos**: when the latest download ran and how many rows it has, with a warning if categories failed. **Download new price list** runs `download_categories.py`, showing an approximate percentage and the elapsed time. **Stop download** stops at once; a request already sent to Démos finishes in the background and everything downloaded so far is kept. The first download asks for the Démos login and saves it to `.env`; change it under Account → Change Démos login.
-2. **Excel template**: which template is used and whether it is usable (empty, macros included).
-3. **Workbook with products**: **Create workbook** fills a copy of the template from the latest download and offers to open it in Excel. Recent workbooks are listed below.
+2. **Excel template**: choose the template (the choice is remembered) and see whether it is usable. **Open template** opens it in Excel, **New copy…** copies it under a new name, **Show in folder** shows it in Finder / Explorer.
+3. **Workbook with products**: **Create workbook** fills a copy of the template from the newest finished download and offers to open it in Excel. Recent workbooks are listed below.
 
 **Developer mode** (View → Developer mode, or `--dev`) adds the details log and:
 
-- a table of every download run; select one to build from it instead of the latest
+- a table of every download run, and a **Build from** choice (any download, or any CSV file)
 - download options: timeout, alternative units, reuse a run's category map (skips reading the category tree), retry too-big categories
-- choosing any template or CSV file, opening a run's `report.json`
-- **Make empty template…**, **Export VBA to vba/** and **Run tests**
+- opening a run's `report.json`
+- **Add template from workbook…**, **Reset sample data**, **Export VBA** and **Run tests**
 
-Run from the repo, the app keeps downloads and workbooks in the repo folder, as the scripts do. The packaged app keeps them in `Documents/Urban Uhlir`, together with its `.env`.
+Where the app keeps things:
+
+| | Run from the repo | Packaged app |
+|---|---|---|
+| Templates | `excel/` | `Documents/Urban Uhlir/Templates` |
+| Downloads (`Demos_recursive_*`) | repo folder | `Documents/Urban Uhlir` |
+| Created workbooks | `output/` | `Documents/Urban Uhlir/output` |
+| Login (`.env`), chosen template (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
+
+The packaged app ships with the templates from `excel/`. On launch it copies any it doesn't have yet into its Templates folder; it never overwrites a template there, so users' changes are kept, but a changed template in a new release only reaches users who delete their copy.
 
 On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
+
+### How the code fits together
+
+The app is a window on top of the same scripts you can run from the terminal; it doesn't contain its own download or Excel logic.
+
+```
+app.py  (Tkinter window, runs each task on a background thread)
+ ├─ download_categories.run()        → Demos_recursive_<time>/combined.csv, report.json
+ ├─ update_workbook.update_workbook() → output/<template>_<time>.xlsm
+ ├─ make_template.make_template()     → a template with the sample products
+ └─ export_vba.py, unit tests          (developer mode, run as separate processes)
+```
+
+The scripts report progress through a callback, and `download_categories` checks a stop signal between categories. The workbook is edited directly as the zipped XML files an `.xlsm` consists of, so Excel isn't needed and macros, formatting and validation stay byte-for-byte unchanged.
 
 ### Packaged app
 
 The **Build app** GitHub Action builds the app for both systems on every pull request, and on request: **Actions** tab → **Build app** → **Run workflow**. When it finishes, download `Demos-Katalog-mac` or `Demos-Katalog-windows` from the run's **Artifacts** section. Pushing a tag such as `v1.0` also attaches both zips to a GitHub release.
 
-To build locally instead: `python build_app.py` (output in `dist/`). It only builds for the system you run it on.
+To build locally instead: `python build_app.py` (output in `dist/`). It only builds for the system you run it on. [PyInstaller](https://pyinstaller.org) bundles Python, the scripts, their packages and `excel/` into one app; users don't need Python.
+
+**Making a release** (after merging the changes into `main`): on GitHub open **Releases** → **Draft a new release** → **Choose a tag**, type a new version such as `v1.1` and pick **Create new tag**, keep *Target* as `main`, add a title and notes, and click **Publish release**. Publishing the tag starts **Build app**, which attaches `Demos-Katalog-mac.zip` and `Demos-Katalog-windows.zip` to the release about five minutes later. Share the release page link.
 
 The app is not code-signed, so the first launch needs one extra step:
 
 - **Mac:** right-click the app → **Open** → **Open**. macOS may also ask once to allow access to the Documents folder.
 - **Windows:** unzip, open the `Demos Katalog` folder and run `Demos Katalog.exe`. If SmartScreen appears, click **More info** → **Run anyway**.
+
+## Templates
+
+A template is a workbook with the macros and formulas and **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx), so the search pop-up can be tried in the template itself. Creating a workbook replaces all of them with the real price list. Any `.xlsm`/`.xlsx` in the templates folder is offered in the app.
+
+- **New template:** **New copy…** in the app, or copy a file in `excel/`.
+- **From another workbook** (e.g. one filled with real data): developer mode → **Add template from workbook…**, or `python make_template.py "filled.xlsm" "excel/New name.xlsm"`.
+- **Sample data replaced by mistake** (e.g. real data saved into a template): developer mode → **Reset sample data**.
+- A workbook with more than 200 products is refused as a template, so a filled workbook can't be used by mistake.
+
+After adding or changing a template in `excel/`, run `python export_vba.py` so `vba/<template name>/` matches, and commit both.
 
 ## Typical update
 
@@ -79,9 +117,9 @@ python update_workbook.py Demos_recursive_<timestamp>/combined.csv
 # -> output/Example Search Enabled_<timestamp>.xlsm
 ```
 
-`update_workbook.py` never modifies the template, and refuses a template whose `produkty` tab already has products (so a filled output can't be used by mistake). In the copy it:
+`update_workbook.py` never modifies the template (`--template` picks one; the default is `excel/Example Search Enabled.xlsm`). In the copy it:
 
-- fills `produkty` columns A–M from the CSV's first 13 columns. The other CSV columns (bundle items) are not used by the workbook. The status cells in columns O–P are kept.
+- replaces the sample products with the real ones, filling `produkty` columns A–M from the CSV's first 13 columns. The other CSV columns (bundle items) are not used by the workbook. The status cells in columns O–P are kept.
 - keeps one row per product. Démos repeats a product once per catalogue group and bundle item; rows with the same code **and** name are reduced to the first. In columns A–M those repeats differ only in the catalogue group, never in price. Products that share a name but have **different** codes are all kept, since either could be the current one, and the search shows both codes.
 - writes the category names from `CATEGORY_NAMES` (Category 2 → "Kování a doplňkový materiál", ...) into column A, grouping rows by category, as the `produkty!P2` check requires.
 - adds any new category names to the `nastavení` dropdown list (A3:A60).
@@ -99,25 +137,90 @@ On `kalkulace`, rows 34–83 are the order lines. Clicking or typing in column C
 
 Column B is the key, so it stays a typed value rather than a formula: a formula would need to find the code from the name, and names are not unique (see above). You can still type or paste a code into B by hand; D, E and the totals update.
 
+## Search panel (Excel add-in)
+
+`addin/` is an Office add-in: a panel docked at the side of Excel that searches the price list and fills the order lines, as an alternative to the VBA pop-up. It works in Excel for Mac, Windows and Excel on the web, needs no macros, and reads the products from the open workbook's `produkty` sheet, so there is no server-side data.
+
+**Using it.** Home tab → **Product Search** opens the panel. Type keywords in any order (accents and case don't matter, name or code), then:
+
+- Click a product, or choose it with **↑ ↓** and press **Enter**, to insert it. **Esc** clears the box.
+- The product goes into the row of the selected cell when that row is an order line (`ProductEntry`, rows 34–83, any column); otherwise into the first empty order line. The line under the panel's search box says which. The selection then moves down one row, so you can keep typing.
+- The code goes to column B (codes stored as text, such as `09461`, stay text), the name to C; the formulas do the rest.
+- With an empty box the panel lists recently picked products; they also rank higher in results.
+- Typos are tolerated when there are few exact matches (shown in italics: "zavs" finds "Závěs"). Dimensions match however they are written: `2800x2070`, `2800 x 2070`, `2800×2070`; also `9.5`/`9,5` and `32mm`/`32 mm`. Product names that start with the first keyword, and exact or leading code matches, are listed first.
+- The catalog reloads by itself a moment after `produkty` changes.
+
+If the workbook still has the old VBA macros (pop-up on clicking a product cell), the panel's move to the next row opens that pop-up. The macro that only opens on "/" doesn't.
+
+### What's in `addin/`
+
+| Path | What it is |
+|---|---|
+| `manifest.xml` | Tells Excel where the panel lives (`https://localhost:3000` for testing) |
+| `web/` | The panel itself: plain HTML, CSS and JavaScript, no build step. `search.js` is the search, `workbook.js` the Excel reading and writing (Office.js), `taskpane.js` the panel |
+| `scripts/server.mjs` | Local https server for testing (`npm start`) |
+| `scripts/make-manifest.mjs` | Makes `manifest-hosted.xml` for a hosted copy (`npm run manifest -- <URL>`) |
+| `dev/demo.html` | The real panel next to a pretend `kalkulace` sheet, to try in a browser without Excel |
+| `test/` | Tests for the search (`search.test.mjs`) and for the Excel reading/writing against a fake workbook (`workbook.test.mjs`) |
+
+### Trying it locally
+
+Requires [Node.js](https://nodejs.org) 20 or newer. In a terminal in `addin/`:
+
+```sh
+npm install
+npm test                 # search and workbook tests, no Excel needed
+npm run certs            # once: makes and trusts a localhost certificate (asks for your password)
+npm start                # serves the panel at https://localhost:3000; keep it running
+```
+
+Without Excel: `node scripts/server.mjs --http`, then open http://localhost:3000/dev/demo.html (add `?big` for 40,000 made-up products).
+
+**Sideload on a Mac** (Excel for Mac):
+
+1. Copy `addin/manifest.xml` into `~/Library/Containers/com.microsoft.Excel/Data/Documents/wef/` (create the `wef` folder if it isn't there). In Finder: Go → Go to Folder…, paste the path.
+2. Quit and reopen Excel, open a workbook (e.g. `excel/Example Search Enabled.xlsm`).
+3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Démos Product Search**. The **Product Search** button then appears on the Home tab.
+
+`npm run sideload` does steps 1–2 for you (and `npm run stop` undoes it). On recent macOS, the terminal app may need permission to change Excel's folder (System Settings → Privacy & Security → App Management).
+
+**Sideload on Windows:** `npm run sideload` registers the manifest and opens Excel. To do it by hand instead: put `manifest.xml` in a shared folder (right-click a folder → Properties → Sharing → Share, note the `\\computer\folder` path), then in Excel File → Options → Trust Center → Trust Center Settings → Trusted Add-in Catalogs, add that path, tick **Show in Menu**, restart Excel, and choose it under Insert → My Add-ins → **Shared Folder**.
+
+**Excel on the web:** Insert → Add-ins (or Home → Add-ins) → More Add-ins → My Add-ins → **Upload My Add-in** → choose `manifest.xml`. The browser must trust the localhost certificate, so run `npm run certs` on that computer first.
+
+After changing the panel's files, close and reopen the panel (or right-click it → Reload); Excel caches aggressively, so if a change doesn't show, quit Excel. Changing `manifest.xml` needs it sideloaded again.
+
+### Hosting it for everyone
+
+The local server is only for testing: the panel is just static files, so any https host works and users only receive the manifest file.
+
+**GitHub Pages:** publish the contents of `addin/web/` (e.g. an Actions workflow that uploads `addin/web` with `actions/upload-pages-artifact` and `actions/deploy-pages`, or a `gh-pages` branch containing those files), then:
+
+```sh
+npm run manifest -- https://liorschifrin.github.io/urban-uhlir/
+```
+
+and give users `addin/manifest-hosted.xml` to sideload as above (on Windows, a shared folder or the Microsoft 365 admin center's **Integrated apps** can deploy it to everyone). Pages on a private repository needs a paid GitHub plan; the files contain no price data, only code. Users then need no Node.js, certificate or server, and updates reach them when the hosted files change.
+
 ## Editing the macros
 
-The real macros live inside `excel/Example Search Enabled.xlsm` (in its `vbaProject.bin`). `vba/` is a text copy of them, for reading, reviewing changes on GitHub, and editing with a coding assistant. A test (`test_vba_in_sync.py`) fails if the two ever differ.
+The real macros live inside each template in `excel/` (in its `vbaProject.bin`). `vba/<template name>/` is a text copy of them, for reading, reviewing changes on GitHub, and editing with a coding assistant. A test (`test_vba_in_sync.py`) fails if a template and its folder ever differ. The steps below use `Example Search Enabled`; other templates work the same way.
 
 **Change made in Excel** (simplest):
 
-1. Open `excel/Example Search Enabled.xlsm`, then Tools → Macro → Visual Basic Editor (Windows: Alt+F11). Edit and save.
-2. Run `python export_vba.py` to refresh `vba/`.
+1. Open `excel/Example Search Enabled.xlsm` (or **Open template** in the app), then Tools → Macro → Visual Basic Editor (Windows: Alt+F11). Edit, try the search on the sample products, and save.
+2. Run `python export_vba.py` to refresh `vba/` (or **Export VBA** in developer mode).
 3. Commit both the workbook and `vba/` on a branch (see "Working with git and GitHub").
 
 **Change written in `vba/`** (e.g. by a coding assistant):
 
-1. Edit the file in `vba/`.
+1. Edit the file in `vba/Example Search Enabled/`.
 2. Bring it into Excel. Open the template's Visual Basic Editor, then:
    - `modProductPicker.bas`: right-click the old module → Remove (don't export), then File → Import File… and choose the edited file.
    - `Sheet*.cls`, `ThisWorkbook.cls`, `frmProductPicker.frm`: open the existing module, select all its code, and paste the new code, leaving out the `Attribute VB_...` lines at the top. The search form builds its controls in code at run time, so all of it can be changed this way.
 3. Save the workbook, run `python export_vba.py`, check that `git diff vba/` shows only your change, and commit.
 
-Keep the template empty: if you add products while testing, run `make_empty_template.py` before committing, or don't save. The macro already handles Mac and Windows: its only Windows API calls (screen DPI, for positioning the pop-up) are inside `#If Mac Then ... #Else`.
+Keep only the sample products in templates: if you saved other products while testing, use **Reset sample data** before committing. The macro already handles Mac and Windows: its only Windows API calls (screen DPI, for positioning the pop-up) are inside `#If Mac Then ... #Else`.
 
 ## Working with git and GitHub
 
@@ -150,7 +253,7 @@ git diff                                  # the exact lines (workbooks just show
 **4. Commit** (save a snapshot with a short description):
 
 ```sh
-git add vba/modProductPicker.bas "excel/Example Search Enabled.xlsm"   # or: git add -A for everything
+git add vba "excel/Example Search Enabled.xlsm"   # or: git add -A for everything
 git commit -m "Ignore accents when searching product names"
 ```
 

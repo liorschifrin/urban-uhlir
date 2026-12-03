@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Write a copy of a workbook with the produkty tab emptied, for use as the template.
+"""Turn a copy of a workbook into a template: produkty holds only sample products.
 
 Keeps the produkty headers, column styles and status cells (O1:P3), and the
 nastavení category list. Unused text left behind by the old products is removed
-from the shared string table so the template stays small.
+from the shared string table so the template stays small. The sample products
+(excel/sample_products.csv) let the search macro be tried in the template itself;
+update_workbook.py replaces them with the real price list.
 """
 import argparse
 import re
@@ -15,6 +17,8 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import update_workbook as wb
+
+SAMPLE_CSV = Path(__file__).resolve().with_name('excel') / 'sample_products.csv'
 
 
 def clear_catalog(xml):
@@ -60,7 +64,19 @@ def prune_shared_strings(parts):
     return len(items) - len(used)
 
 
-def make_empty_template(source, destination):
+def make_template(source, destination, sample_csv=SAMPLE_CSV):
+    """Write the template to destination; returns (unused strings removed, sample products)."""
+    if not sample_csv:
+        return empty_copy(source, destination), 0
+    with tempfile.TemporaryDirectory() as folder:
+        empty = Path(folder) / ('empty' + Path(destination).suffix)
+        removed = empty_copy(source, empty)
+        count = wb.update_workbook(empty, sample_csv, destination)[0]
+    return removed, count
+
+
+def empty_copy(source, destination):
+    """Write a copy of source with produkty emptied; returns the unused strings removed."""
     with ZipFile(source) as original:
         catalog = wb.sheet_part(original, wb.CATALOG_SHEET)
         parts = {n: original.read(n).decode('utf-8') for n in original.namelist()
@@ -86,11 +102,13 @@ def make_empty_template(source, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('workbook', type=Path, help='Workbook with products in produkty')
-    parser.add_argument('output', type=Path, help='Path for the emptied copy (must not exist)')
+    parser.add_argument('workbook', type=Path, help='Workbook to make the template from (e.g. a filled one)')
+    parser.add_argument('output', type=Path, help='Path for the template (must not exist)')
+    parser.add_argument('--empty', action='store_true', help='Leave produkty empty instead of adding sample products')
     args = parser.parse_args()
-    removed = make_empty_template(args.workbook, args.output)
-    print(f'Wrote empty template ({removed:,} unused strings removed): {args.output.resolve()}')
+    removed, samples = make_template(args.workbook, args.output, None if args.empty else SAMPLE_CSV)
+    print(f'Wrote template with {samples} sample products ({removed:,} unused strings removed): '
+          f'{args.output.resolve()}')
 
 
 if __name__ == '__main__':

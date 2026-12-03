@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Product search</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <link rel="stylesheet" href="taskpane.css">
+  <script type="module" src="taskpane.js"></script>
+</head>
+<body>
+  <header>
+    <input id="q" type="search" autocomplete="off" spellcheck="false"
+           placeholder="Search name or code…" aria-label="Search products"
+           aria-controls="results" aria-autocomplete="list">
+    <div class="target" id="target">Loading…</div>
+  </header>
+
+  <div id="status" class="status" role="status"></div>
+  <ul id="results" class="results" role="listbox" aria-label="Products found"></ul>
+
+  <footer>Click a product, or use ↑ ↓ and Enter, to insert it · Esc clears</footer>
+</body>
+</html>

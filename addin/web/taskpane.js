@@ -1,0 +1,213 @@
+// Task pane UI: a search box and a result list. Click a result, or pick it
+// with the arrow keys and Enter, and it goes into the order sheet.
+/* global Office */
+import {
+  buildIndex, search, highlight, codeCellValue, nameCellValue, formatPrice,
+} from './search.js';
+import * as wb from './workbook.js';
+
+const RECENT_KEY = 'demos-search.recent';
+const MAX_RECENT = 20;
+const MAX_SHOWN = 100;
+
+const $ = (id) => document.getElementById(id);
+const els = { q: $('q'), target: $('target'), status: $('status'), results: $('results') };
+
+let index = { items: [], vocab: [] };
+let target = null;                 // from wb.getTarget()
+let shown = [];                    // items in the list, in order
+let active = 0;
+let busy = false;
+let reloadTimer = null;
+let targetTimer = null;
+
+const store = {
+  get(key, fallback) {
+    try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: not remembered */ }
+  },
+};
+let recent = store.get(RECENT_KEY, []);
+
+function setStatus(text, isError = false) {
+  els.status.textContent = text;
+  els.status.classList.toggle('error', isError);
+}
+
+const fmt = (n) => n.toLocaleString('en-US');
+
+// ---- catalog ----------------------------------------------------------------
+async function reloadCatalog() {
+  setStatus('Loading price list…');
+  try {
+    const rows = await wb.loadCatalog((done, total) => setStatus(`Loading price list… ${fmt(done)} / ${fmt(total)}`));
+    index = buildIndex(rows);
+    runSearch();
+    if (index.items.length === 0) setStatus('The produkty sheet is empty.', true);
+  } catch (e) {
+    setStatus(e.message || String(e), true);
+  }
+}
+
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(reloadCatalog, 1500);   // a paste fires many change events
+}
+
+// ---- target row -------------------------------------------------------------
+async function refreshTarget() {
+  try {
+    target = await wb.getTarget();
+  } catch (e) {
+    target = null;
+    els.target.innerHTML = '';
+    els.target.append(span(e.message || String(e), 'warn'));
+    return;
+  }
+  renderTarget();
+}
+
+function scheduleTarget() {
+  clearTimeout(targetTimer);
+  targetTimer = setTimeout(refreshTarget, 150);
+}
+
+function renderTarget() {
+  els.target.innerHTML = '';
+  if (!target) return;
+  if (target.row === null) {
+    els.target.append(span('All order rows are filled.', 'warn'));
+    return;
+  }
+  els.target.append('Goes into row ', bold(String(target.row + 1)));
+  if (target.filled) els.target.append(span(' (replaces what is there)', 'warn'));
+}
+
+// ---- search & list ----------------------------------------------------------
+function runSearch() {
+  const r = search(index, els.q.value, { recent, limit: MAX_SHOWN });
+  shown = r.items.map((h) => h.item);
+  renderResults(r);
+  if (index.items.length === 0 || busy) return;
+  if (!r.tokens.length) {
+    setStatus(shown.length ? 'Recently picked' : `${fmt(index.items.length)} products. Type a name or code.`);
+  } else if (r.total === 0) {
+    setStatus('Nothing found');
+  } else {
+    setStatus(r.total > shown.length ? `${fmt(r.total)} found, showing the first ${shown.length}` : `${fmt(r.total)} found`);
+  }
+}
+
+function renderResults(r) {
+  const ul = els.results;
+  ul.innerHTML = '';
+  r.items.forEach((h, k) => {
+    const it = h.item;
+    const li = document.createElement('li');
+    li.id = `opt-${k}`;
+    li.setAttribute('role', 'option');
+    li.dataset.k = k;
+
+    const name = document.createElement('div');
+    name.className = 'name' + (h.fuzzy ? ' fuzzy' : '');
+    for (const part of highlight(it.name, r.tokens)) {
+      if (part.hit) { const m = document.createElement('mark'); m.textContent = part.text; name.append(m); } else name.append(part.text);
+    }
+    const price = document.createElement('div');
+    price.className = 'price';
+    const p = formatPrice(it.price);
+    price.textContent = p ? `${p} Kč${it.unit ? ' / ' + it.unit : ''}` : it.unit;
+
+    const code = document.createElement('div');
+    code.className = 'meta';
+    code.append(Object.assign(document.createElement('code'), { textContent: it.codeText }));
+
+    li.append(name, price, code);
+    li.addEventListener('click', () => pick(it));
+    li.addEventListener('mousemove', () => { if (active !== k) setActive(k, false); });
+    ul.append(li);
+  });
+  setActive(0, false);
+  ul.scrollTop = 0;
+}
+
+function setActive(k, scroll = true) {
+  const items = els.results.children;
+  if (!items.length) { els.q.removeAttribute('aria-activedescendant'); return; }
+  active = Math.max(0, Math.min(items.length - 1, k));
+  for (const li of items) li.classList.toggle('active', Number(li.dataset.k) === active);
+  els.q.setAttribute('aria-activedescendant', `opt-${active}`);
+  if (scroll) items[active].scrollIntoView({ block: 'nearest' });
+}
+
+// ---- writing ----------------------------------------------------------------
+async function pick(it) {
+  if (busy) return;
+  busy = true;
+  try {
+    const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }));
+    if (!res.written) { setStatus('Nowhere to insert: all order rows are filled.', true); return; }
+    recent = [it.codeText, ...recent.filter((c) => c !== it.codeText)].slice(0, MAX_RECENT);
+    store.set(RECENT_KEY, recent);
+    els.q.value = '';
+    busy = false;
+    runSearch();
+    await refreshTarget();
+    setStatus(`Inserted into row ${res.rows[0] + 1}: ${it.name}`);
+  } catch (e) {
+    setStatus('Writing failed: ' + (e.message || e), true);
+  } finally {
+    busy = false;
+    els.q.focus();
+  }
+}
+
+// ---- keyboard ---------------------------------------------------------------
+function onKey(e) {
+  switch (e.key) {
+    case 'ArrowDown': setActive(active + 1); break;
+    case 'ArrowUp': setActive(active - 1); break;
+    case 'PageDown': setActive(active + 10); break;
+    case 'PageUp': setActive(active - 10); break;
+    case 'Enter':
+      if (!shown[active]) return;
+      pick(shown[active]);
+      break;
+    case 'Escape':
+      if (!els.q.value) return;
+      els.q.value = '';
+      runSearch();
+      break;
+    default: return;
+  }
+  e.preventDefault();
+}
+
+// ---- start ------------------------------------------------------------------
+function span(text, cls) { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; }
+function bold(text) { const b = document.createElement('b'); b.textContent = text; return b; }
+
+async function start() {
+  els.q.addEventListener('input', runSearch);
+  els.q.addEventListener('keydown', onKey);
+  els.q.focus();
+  await Promise.all([reloadCatalog(), refreshTarget()]);
+  try {
+    await wb.onCatalogChanged(scheduleReload);
+    wb.onSelectionChanged(scheduleTarget);
+  } catch (e) {
+    setStatus('Watching for changes failed: ' + (e.message || e), true);
+  }
+}
+
+// dev/demo.html puts this pane next to a fake workbook and installs a fake Office.
+if (window.demoWorkbook) {
+  start();
+} else {
+  Office.onReady((info) => {
+    if (info.host === Office.HostType.Excel) start();
+    else setStatus('This add-in only works in Excel.', true);
+  });
+}

@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,12 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from dotenv import dotenv_values, set_key
 
 import download_categories
-import make_empty_template
+import make_template
 import update_workbook
 
 APP_NAME = 'Démos katalog'
@@ -34,7 +35,12 @@ SOURCE = Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, '_MEIPASS', SOURCE))
 # The packaged app keeps downloads and workbooks in Documents; from source, in the repo.
 DATA = Path.home() / 'Documents' / 'Urban Uhlir' if FROZEN else SOURCE
-DEFAULT_TEMPLATE = BUNDLE / 'excel' / 'Example Search Enabled.xlsm'
+# Templates: excel/ in the repo. The packaged app copies the ones it ships with into
+# Documents/Urban Uhlir/Templates, where users can open, copy and change them.
+TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
+BUNDLED_TEMPLATES = BUNDLE / 'excel'
+DEFAULT_TEMPLATE_NAME = 'Example Search Enabled.xlsm'
+SETTINGS_FILE = DATA / 'settings.json'
 ENV_FILE = DATA / '.env'
 RUN_PREFIX = 'Demos_recursive_'
 RECENT_WORKBOOKS = 8
@@ -109,19 +115,58 @@ def recent_workbooks(root=DATA, limit=RECENT_WORKBOOKS):
     return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
 
 
+def list_templates():
+    """Template workbooks in the templates folder (not Excel's ~$ lock files)."""
+    return sorted((p for p in TEMPLATES.glob('*.xls[xm]') if not p.name.startswith('~$')),
+                  key=lambda p: p.name.casefold())
+
+
+def install_templates():
+    """Packaged app: copy shipped templates the user doesn't have yet. Never overwrites."""
+    if TEMPLATES.resolve() == BUNDLED_TEMPLATES.resolve():
+        return
+    TEMPLATES.mkdir(parents=True, exist_ok=True)
+    for template in BUNDLED_TEMPLATES.glob('*.xls[xm]'):
+        if not (TEMPLATES / template.name).exists():
+            shutil.copy2(template, TEMPLATES / template.name)
+
+
+def load_settings():
+    try:
+        return json.loads(SETTINGS_FILE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(**changes):
+    settings = {**load_settings(), **changes}
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        pass  # Remembering the choice is a convenience only.
+
+
 def template_status(path):
-    """(ok, text) describing whether path can be used as the template."""
-    if not path.is_file():
-        return False, 'File not found'
+    """(ok, text) describing whether path can be used as a template."""
+    if not path or not path.is_file():
+        return False, 'No template selected' if not path else 'File not found'
     try:
         with update_workbook.ZipFile(path) as book:
             has_macros = 'xl/vbaProject.bin' in book.namelist()
-        empty = update_workbook.catalog_is_empty(path)
+        count = update_workbook.catalog_product_count(path)
     except Exception as error:
         return False, f'Cannot read workbook: {error}'
-    if not empty:
-        return False, 'Contains products, so it is not an empty template'
-    return True, 'Ready: no products' + (', macros included' if has_macros else ', but it has NO macros')
+    if count > update_workbook.TEMPLATE_MAX_PRODUCTS:
+        return False, (f'Has {count:,} products, so it looks like a filled workbook, not a template. '
+                       'Developer mode → Reset sample data fixes it.')
+    products = f'{count} sample products' if count else 'no sample products'
+    return True, f'Ready: {products}' + (', macros included' if has_macros else ', but it has NO macros')
+
+
+def safe_name(text):
+    """A file name from user input: no folder separators or characters Windows forbids."""
+    return ''.join(c for c in text.strip() if c not in '\\/:*?"<>|').strip(' .')
 
 
 def read_login():
@@ -154,7 +199,10 @@ def open_path(path):
 def reveal(path):
     """Show a file selected in Finder or Explorer."""
     if sys.platform == 'darwin':
-        subprocess.Popen(['open', '-R', str(path)])
+        # macOS won't let a background helper bring Finder forward, so the window would
+        # open behind this app: activate Finder explicitly once it has revealed the file.
+        threading.Thread(target=lambda: (subprocess.run(['open', '-R', str(path)]),
+                                         subprocess.run(['open', '-a', 'Finder'])), daemon=True).start()
     elif os.name == 'nt':
         subprocess.Popen(['explorer', '/select,', str(path)])
     else:
@@ -276,7 +324,12 @@ class App(ttk.Frame):
         self.started_at = None
         self.task = None            # Identifies the running task; results of an abandoned one are ignored.
         self.cancel = threading.Event()
-        self.template = DEFAULT_TEMPLATE
+        install_templates()
+        names = [p.name for p in list_templates()]
+        remembered = load_settings().get('template')
+        self.template_name = (remembered if remembered in names else
+                              DEFAULT_TEMPLATE_NAME if DEFAULT_TEMPLATE_NAME in names else
+                              names[0] if names else None)
         self.source_csv = None      # dev mode: a CSV picked by hand instead of a run
         self.last_workbook = None
         self.runs = []
@@ -356,19 +409,32 @@ class App(ttk.Frame):
 
     def build_template(self):
         frame = self.section(1, '2. Excel template')
-        self.template_info = ttk.Label(frame, text='', justify='left', wraplength=480)
-        self.template_info.grid(row=0, column=0, sticky='w')
-        self.template_state = ttk.Label(frame, text='', justify='left')
-        self.template_state.grid(row=1, column=0, sticky='w')
-        self.template_buttons = ttk.Frame(frame)
-        self.template_buttons.grid(row=0, column=1, rowspan=2, sticky='ne')
-        tip(ttk.Button(self.template_buttons, text='Open template', command=lambda: open_path(self.template)),
-            'Opens the template in Excel, e.g. to change macros or formulas. '
-            'Keep it empty: do not save products into it.').pack(fill='x')
-        tip(ttk.Button(self.template_buttons, text='Choose template…', command=self.choose_template),
-            'Use a different empty workbook as the template for this session.').pack(fill='x', pady=(4, 0))
-        tip(ttk.Button(self.template_buttons, text='Use default', command=self.default_template),
-            'Go back to the template that comes with the app (excel/ in the repo).').pack(fill='x', pady=(4, 0))
+        row = ttk.Frame(frame)
+        row.grid(row=0, column=0, sticky='ew')
+        row.columnconfigure(1, weight=1)
+        ttk.Label(row, text='Template').grid(row=0, column=0, padx=(0, 8))
+        self.template_box = tip(ttk.Combobox(row, state='readonly'),
+                                'The workbook that "Create workbook" copies. Each template has a few sample '
+                                'products so its search macro can be tried; they are replaced by the real '
+                                'price list in the copy.')
+        self.template_box.grid(row=0, column=1, sticky='ew')
+        self.template_box.bind('<<ComboboxSelected>>', lambda _: self.select_template(self.template_box.get()))
+        self.template_info = ttk.Label(frame, text='', justify='left', wraplength=480, foreground='gray')
+        self.template_info.grid(row=1, column=0, sticky='w', pady=(6, 0))
+        self.template_state = ttk.Label(frame, text='', justify='left', wraplength=480)
+        self.template_state.grid(row=2, column=0, sticky='w')
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=0, column=1, rowspan=3, sticky='ne', padx=(12, 0))
+        tip(ttk.Button(buttons, text='Open template', command=lambda: self.template and open_path(self.template)),
+            'Opens the template in Excel, e.g. to try the search macro on the sample products or to '
+            'change macros and formulas. Changes you save apply to every workbook created from it.'
+            ).pack(fill='x')
+        tip(ttk.Button(buttons, text='New copy…', command=self.copy_template),
+            'Makes a copy of the selected template under a new name, so you can change the copy '
+            'without affecting the original.').pack(fill='x', pady=(4, 0))
+        tip(ttk.Button(buttons, text='Show in folder', command=lambda: self.template and reveal(self.template)),
+            'Shows the template file in Finder / Explorer. Workbooks you put in that folder appear '
+            'in the Template list.').pack(fill='x', pady=(4, 0))
 
     def build_workbook(self):
         frame = self.section(2, '3. Workbook with products')
@@ -443,15 +509,19 @@ class App(ttk.Frame):
                 ('Use CSV file…', self.choose_csv, 'Build from any combined CSV instead of a download run.'),
                 ('Open report', self.open_report,
                  "Opens the selected run's report.json: successes, failures and coverage warnings."),
-                ('Make empty template…', self.make_template,
-                 'Saves a copy of a workbook with the produkty tab emptied, to use as the template.'),
-                ('Export VBA to vba/', self.export_vba,
-                 "Writes the template's macros to vba/ as text. Do this after changing macros in Excel, "
-                 'then commit both.'),
+                ('Add template from workbook…', self.add_template,
+                 'Turns a copy of any workbook (e.g. a filled one) into a new template: its products are '
+                 'replaced by the sample products.'),
+                ('Reset sample data', self.reset_sample_data,
+                 "Replaces the selected template's products with the standard sample products, e.g. after "
+                 'real data was saved into it by mistake.'),
+                ('Export VBA', self.export_vba,
+                 "Writes the selected template's macros to vba/<template name>/ as text. Do this after "
+                 'changing macros in Excel, then commit both.'),
                 ('Run tests', self.run_tests, 'Runs the offline tests; output appears in the log.')):
             button = tip(ttk.Button(tools, text=text, command=command), explanation)
             button.pack(side='left', padx=(0, 4))
-            if FROZEN and text in ('Export VBA to vba/', 'Run tests'):
+            if FROZEN and text in ('Export VBA', 'Run tests'):
                 button.state(['disabled'])  # These work on the source repo only.
 
     def build_progress(self):
@@ -503,12 +573,10 @@ class App(ttk.Frame):
     def apply_mode(self):
         dev = self.dev.get()
         (self.dev_frame.grid if dev else self.dev_frame.grid_remove)()
-        (self.template_buttons.grid if dev else self.template_buttons.grid_remove)()
         (self.source_row.grid if dev else self.source_row.grid_remove)()
         (self.log_frame.grid if self.show_log.get() or dev else self.log_frame.grid_remove)()
         if not dev:
             self.source_csv = None
-            self.template = DEFAULT_TEMPLATE
         self.root.title(APP_NAME + (' (developer mode)' if dev else ''))
         self.refresh()
         self.root.geometry('')  # Resize the window to fit the sections now shown.
@@ -527,6 +595,15 @@ class App(ttk.Frame):
         nothing else has products. A newer stopped or failed attempt never hides it."""
         usable = [run for run in self.runs if run.csv]
         return next((run for run in usable if not run.interrupted), usable[0] if usable else None)
+
+    @property
+    def template(self):
+        return TEMPLATES / self.template_name if self.template_name else None
+
+    def select_template(self, name):
+        self.template_name = name
+        save_settings(template=name)
+        self.refresh()
 
     def selected_workbook(self):
         selection = self.recent.selection()
@@ -572,15 +649,21 @@ class App(ttk.Frame):
         if selected and self.run_table.exists(selected[0]):
             self.run_table.selection_set(selected)
 
-        modified = (datetime.fromtimestamp(self.template.stat().st_mtime).strftime('%d %b %Y, %H:%M')
-                    if self.template.exists() else '')
-        name = self.template.name
-        if self.dev.get():  # Show where it is, relative to the repo when possible.
+        names = [p.name for p in list_templates()]
+        if self.template_name not in names:
+            self.template_name = names[0] if names else None
+        self.template_box['values'] = names
+        self.template_box.set(self.template_name or '')
+        if self.template and self.template.exists():
+            modified = datetime.fromtimestamp(self.template.stat().st_mtime).strftime('%d %b %Y, %H:%M')
+            where = self.template.parent
             try:
-                name = str(self.template.relative_to(SOURCE))
+                where = where.relative_to(SOURCE)  # e.g. "excel" when running from the repo
             except ValueError:
-                name = str(self.template)
-        self.template_info.config(text=f'{name}' + (f'  ·  changed {modified}' if modified else ''))
+                pass
+            self.template_info.config(text=f'Folder: {where}  ·  changed {modified}')
+        else:
+            self.template_info.config(text=f'No templates in {TEMPLATES}')
         ok, text = template_status(self.template)
         self.template_state.config(text=('✓ ' if ok else '✗ ') + text, foreground='#2e7d32' if ok else '#c62828')
 
@@ -801,18 +884,6 @@ class App(ttk.Frame):
         if path and path.exists():
             open_path(path)
 
-    def choose_template(self):
-        path = filedialog.askopenfilename(parent=self.root, title='Choose an empty template',
-                                          filetypes=[('Excel workbook', '*.xlsm *.xlsx')],
-                                          initialdir=self.template.parent)
-        if path:
-            self.template = Path(path)
-            self.refresh()
-
-    def default_template(self):
-        self.template = DEFAULT_TEMPLATE
-        self.refresh()
-
     def choose_csv(self):
         path = filedialog.askopenfilename(parent=self.root, title='Choose a combined CSV',
                                           filetypes=[('CSV', '*.csv')], initialdir=DATA)
@@ -824,29 +895,71 @@ class App(ttk.Frame):
         if run:
             open_path(run.folder / 'report.json')
 
-    def make_template(self):
-        source = filedialog.askopenfilename(parent=self.root, title='Workbook to empty',
+    def ask_template_name(self, title, suggestion):
+        """Ask for a new template's name; returns its path, or None if cancelled or taken."""
+        name = simpledialog.askstring(title, 'Name for the new template:', initialvalue=suggestion,
+                                      parent=self.root)
+        name = safe_name(name or '')
+        if not name:
+            return None
+        suffix = self.template.suffix if self.template else '.xlsm'
+        path = TEMPLATES / (name if name.lower().endswith(('.xlsm', '.xlsx')) else name + suffix)
+        if path.exists():
+            messagebox.showerror(APP_NAME, f'A template named {path.name} already exists.', parent=self.root)
+            return None
+        return path
+
+    def template_added(self, path):
+        self.select_template(path.name)
+        if not FROZEN:
+            print(f'New template {path.name}. Before committing it, run Export VBA (developer mode) '
+                  f'to create vba/{path.stem}/.')
+
+    def copy_template(self):
+        if not self.template:
+            return
+        destination = self.ask_template_name('New copy of a template', f'{self.template.stem} copy')
+        if destination:
+            shutil.copy2(self.template, destination)
+            self.template_added(destination)
+            self.status.config(text=f'Created template {destination.name}.')
+
+    def add_template(self):
+        source = filedialog.askopenfilename(parent=self.root, title='Workbook to make a template from',
                                             filetypes=[('Excel workbook', '*.xlsm *.xlsx')], initialdir=DATA)
         if not source:
             return
-        destination = filedialog.asksaveasfilename(parent=self.root, title='Save the empty template as',
-                                                   defaultextension=Path(source).suffix,
-                                                   initialfile=Path(source).stem + ' (empty)' + Path(source).suffix)
+        destination = self.ask_template_name('New template from a workbook', Path(source).stem)
         if not destination:
             return
-        destination = Path(destination)
-        if destination.exists():
-            destination.unlink()  # The save dialog already asked before replacing it.
+        self.start('template', f'Making template {destination.name}',
+                   lambda: make_template.make_template(Path(source), destination),
+                   lambda _: self.template_added(destination))
 
-        def done(removed):
-            self.template = destination
-            print(f'Wrote {destination} ({removed:,} unused strings removed)')
+    def reset_sample_data(self):
+        template = self.template
+        if not template or not messagebox.askyesno(
+                APP_NAME, f'Replace all products in {template.name} with the {make_template.SAMPLE_CSV.name} '
+                'sample products?\n\nMacros, formulas and other sheets stay as they are. Close the '
+                'template in Excel first.', parent=self.root):
+            return
+        staged = template.with_name(f'.{template.stem}.resetting{template.suffix}')
 
-        self.start('template', 'Making an empty template', lambda: make_empty_template.make_empty_template(
-            Path(source), destination), done)
+        def work():
+            staged.unlink(missing_ok=True)
+            try:
+                result = make_template.make_template(template, staged)
+                os.replace(staged, template)  # Only replace the template once the new one is complete.
+                return result
+            finally:
+                staged.unlink(missing_ok=True)
+
+        self.start('template', f'Resetting the sample data in {template.name}', work,
+                   lambda result: self.status.config(text=f'{template.name} now has {result[1]} sample products.'))
 
     def export_vba(self):
-        self.run_command('Exporting VBA', [sys.executable, '-u', str(SOURCE / 'export_vba.py'), str(self.template)])
+        if self.template:
+            self.run_command('Exporting VBA', [sys.executable, '-u', str(SOURCE / 'export_vba.py'), str(self.template)])
 
     def run_tests(self):
         self.run_command('Running tests', [sys.executable, '-u', '-m', 'unittest', 'discover', '-s', str(SOURCE)])

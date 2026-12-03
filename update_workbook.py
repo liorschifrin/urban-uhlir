@@ -27,6 +27,9 @@ CATEGORY_LIST_FIRST_ROW = 3   # nastavení!A2 holds "Vše"; real categories star
 CATEGORY_LIST_LAST_ROW = 60   # The kalkulace dropdown reads nastavení!A2:A60.
 CATALOG_COLUMNS = 13          # produkty A..M: Kategorie + the first 12 CSV columns.
 CODE_COLUMN, NAME_COLUMN = 4, 5  # produkty D (Cislo_zbozi2) and E (Nazev_sortimentu).
+# Templates hold a few sample products so the search macro can be tried in them.
+# More than this means a filled workbook, which must not be used as a template.
+TEMPLATE_MAX_PRODUCTS = 200
 # The CSV's Category labels written into produkty column A. Unlisted labels are kept as-is.
 CATEGORY_NAMES = {
     'Category 2': 'Kování a doplňkový materiál',
@@ -170,20 +173,25 @@ def replace_catalog(xml, strings, csv_headers, data):
                            f'{csv_headers[1:CATALOG_COLUMNS]} vs {headers[1:]}')
 
     # Template styles per column, and cells to the right of the data (O2, P2, ...).
-    styles, extras = {}, {}
+    # Existing product rows (the template's sample data) are replaced.
+    styles, extras, product_rows = {}, {}, set()
     for row in rows:
         number = row_number(row)
         for cell in row_cells(row) if number > 1 else ():
             column = column_index(re.search(r'\br="([A-Z]+)', cell)[1])
             if column > CATALOG_COLUMNS:
                 extras.setdefault(number, []).append(cell)
-            elif re.search(r'<v>|<is>', cell):
-                raise RuntimeError(f'The template\'s {CATALOG_SHEET} tab already contains products. '
-                                   'Use the empty template in excel/, or make one with '
-                                   'make_empty_template.py.')
-            elif number == 2:
+            else:
+                if re.search(r'<v>|<is>', cell):
+                    product_rows.add(number)
+                if number != 2:
+                    continue
                 style = re.search(r'\ss="\d+"', cell)
                 styles[column] = style[0] if style else ''
+    if len(product_rows) > TEMPLATE_MAX_PRODUCTS:
+        raise RuntimeError(f'The template\'s {CATALOG_SHEET} tab has {len(product_rows):,} products, so it looks '
+                           'like a filled workbook rather than a template. Use a template from excel/, or '
+                           'make one with make_template.py.')
 
     out = [header]
     last = max([len(data) + 1, *extras])
@@ -294,16 +302,13 @@ def default_output(template, folder='.'):
                                                  extension=Path(template).suffix)
 
 
-def catalog_is_empty(template):
-    """True when the workbook's produkty tab has no products below its headers."""
+def catalog_product_count(template):
+    """How many rows below the headers of the workbook's produkty tab hold products."""
     with ZipFile(template) as book:
         xml = book.read(sheet_part(book, CATALOG_SHEET)).decode('utf-8')
-    for row in sheet_rows(xml)[1]:
-        if row_number(row) > 1 and any(
-                column_index(re.search(r'\br="([A-Z]+)', c)[1]) <= CATALOG_COLUMNS and re.search(r'<v>|<is>', c)
-                for c in row_cells(row)):
-            return False
-    return True
+    return sum(1 for row in sheet_rows(xml)[1] if row_number(row) > 1 and any(
+        column_index(re.search(r'\br="([A-Z]+)', c)[1]) <= CATALOG_COLUMNS and re.search(r'<v>|<is>', c)
+        for c in row_cells(row)))
 
 
 def parse_arguments():
