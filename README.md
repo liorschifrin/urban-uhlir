@@ -198,6 +198,7 @@ The local server is only for testing: the panel is just static files, so any htt
 
 - Panel: https://liorschifrin.github.io/urban-uhlir/taskpane.html
 - Manifest for users: https://liorschifrin.github.io/urban-uhlir/manifest.xml
+- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, no macros, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`, which add or remove the add-in's registry entry for the current user. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`.
 
 Give users that manifest to sideload as above (on Windows, the Microsoft 365 admin center's **Integrated apps** can also deploy it to everyone). They need no Node.js, certificate or server, and changes reach them when the hosted files change (Excel may cache the panel until it is restarted). It needs **Settings → Pages → Source: GitHub Actions** once; **Actions → Publish add-in → Run workflow** publishes by hand.
 

@@ -1,7 +1,9 @@
 # Publishes the Excel add-in's panel (addin/web) to GitHub Pages, together
 # with a manifest that points there:
 #   https://liorschifrin.github.io/urban-uhlir/taskpane.html
-#   https://liorschifrin.github.io/urban-uhlir/manifest.xml  <- give this to users
+#   https://liorschifrin.github.io/urban-uhlir/manifest.xml  <- the add-in file
+#   https://liorschifrin.github.io/urban-uhlir/              <- tester instructions
+#   https://liorschifrin.github.io/urban-uhlir/test-kit.zip  <- tester kit
 # Needs Settings -> Pages -> Source: GitHub Actions.
 name: Publish add-in
 
@@ -12,7 +14,9 @@ on:
     paths:
       - 'addin/web/**'
       - 'addin/manifest.xml'
-      - 'addin/scripts/make-manifest.mjs'
+      - 'addin/scripts/**'
+      - 'addin/kit/**'
+      - 'excel/Example Search Enabled.xlsm'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -46,6 +50,7 @@ jobs:
           mkdir _site
           cp -R addin/web/. _site/
           cp addin/manifest-hosted.xml _site/manifest.xml
+          python3 addin/scripts/make_test_kit.py --manifest addin/manifest-hosted.xml --out _site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
