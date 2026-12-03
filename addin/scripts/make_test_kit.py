@@ -20,9 +20,9 @@ when the file opens. Only the standard library is used, so it runs in CI.
 """
 import argparse
 import csv
-import html
 import io
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -76,29 +76,46 @@ ROOT_REL_ADD = (
 SAMPLE_CSV = ROOT / 'excel' / 'sample_products.csv'
 
 
+NS = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+      'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+      'pr': 'http://schemas.openxmlformats.org/package/2006/relationships'}
+
+
+def _text(el) -> str:
+    """All <t> text inside a shared-string item or inline string (rich text runs joined)."""
+    return ''.join(t.text or '' for t in el.iter(f'{{{NS["m"]}}}t'))
+
+
 def produkty_cells(workbook: Path):
-    """{(row, column letter): text} for the produkty sheet (shared and inline strings, numbers)."""
+    """{(row, column letter): text} for every cell of the produkty sheet (parsed as XML)."""
     with zipfile.ZipFile(workbook) as z:
-        wbxml = z.read('xl/workbook.xml').decode('utf-8')
-        rels = z.read('xl/_rels/workbook.xml.rels').decode('utf-8')
-        rid = re.search(r'<sheet [^>]*name="produkty"[^>]*r:id="([^"]+)"', wbxml).group(1)
-        rel = next(m for m in re.finditer(r'<Relationship [^>]*>', rels) if f'Id="{rid}"' in m.group(0))
-        target = re.search(r'Target="([^"]+)"', rel.group(0)).group(1)
-        sheet = z.read('xl/' + target.lstrip('/').removeprefix('xl/')).decode('utf-8')
+        wbxml = ET.fromstring(z.read('xl/workbook.xml'))
+        sheet_el = next(sh for sh in wbxml.iter(f'{{{NS["m"]}}}sheet') if sh.get('name') == 'produkty')
+        rid = sheet_el.get(f'{{{NS["r"]}}}id')
+        rels = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+        target = next(r.get('Target') for r in rels.iter(f'{{{NS["pr"]}}}Relationship') if r.get('Id') == rid)
+        sheet = ET.fromstring(z.read('xl/' + target.lstrip('/').removeprefix('xl/')))
         shared = []
         if 'xl/sharedStrings.xml' in z.namelist():
-            for si in re.findall(r'<si>(.*?)</si>', z.read('xl/sharedStrings.xml').decode('utf-8'), flags=re.S):
-                shared.append(html.unescape(''.join(re.findall(r'<t[^>]*>(.*?)</t>', si, flags=re.S))))
+            shared = [_text(si) for si in ET.fromstring(z.read('xl/sharedStrings.xml')).iter(f'{{{NS["m"]}}}si')]
     cells = {}
-    for m in re.finditer(r'<c r="([A-Z]+)(\d+)"([^>]*?)(?:/>|>(.*?)</c>)', sheet, flags=re.S):
-        col, row, attrs, body = m.group(1), int(m.group(2)), m.group(3), m.group(4) or ''
-        v = re.search(r'<v>(.*?)</v>', body, flags=re.S)
-        if 't="s"' in attrs and v:
-            cells[(row, col)] = shared[int(v.group(1))]
-        elif 't="inlineStr"' in attrs:
-            cells[(row, col)] = html.unescape(''.join(re.findall(r'<t[^>]*>(.*?)</t>', body, flags=re.S)))
-        elif v:
-            cells[(row, col)] = html.unescape(v.group(1))
+    for c in sheet.iter(f'{{{NS["m"]}}}c'):
+        ref = re.fullmatch(r'([A-Z]+)(\d+)', c.get('r') or '')
+        v = c.find('m:v', NS)
+        kind = c.get('t')
+        if kind == 'inlineStr':
+            value = _text(c)
+        elif v is None:
+            value = ''
+        elif kind == 's':
+            value = shared[int(v.text)]
+        else:
+            value = v.text or ''
+        if not ref:
+            if value:      # a populated cell without a position: can't be checked, so refuse
+                raise SystemExit(f'{workbook}: a produkty cell has no position; cannot check it is sample data.')
+            continue
+        cells[(int(ref.group(2)), ref.group(1))] = value
     return cells
 
 

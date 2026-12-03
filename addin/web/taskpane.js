@@ -20,6 +20,7 @@ let active = 0;
 let busy = false;
 let stale = false;                 // produkty changed and the reload hasn't finished
 let catalogGen = 0;                // bumped on every produkty change; only the latest reload counts
+let reloadError = '';              // why the last reload failed (it is retried)
 let reloadTimer = null;
 let targetTimer = null;
 
@@ -49,10 +50,15 @@ async function reloadCatalog() {
     if (gen !== catalogGen) return;              // produkty changed again meanwhile: the next reload wins
     index = buildIndex(rows);
     stale = false;
+    reloadError = '';
     runSearch();
     if (index.items.length === 0) setStatus('The produkty sheet is empty.', true);
   } catch (e) {
-    setStatus(e.message || String(e), true);
+    if (gen !== catalogGen) return;
+    reloadError = e.message || String(e);
+    setStatus(`Couldn't read the price list: ${reloadError} Trying again…`, true);
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(reloadCatalog, 5000);   // a failed reload is retried, never left stuck
   }
 }
 
@@ -153,7 +159,11 @@ function setActive(k, scroll = true) {
 // ---- writing ----------------------------------------------------------------
 async function pick(it) {
   if (busy) return;
-  if (stale) { setStatus('The price list is reloading. Try again in a moment.', true); return; }
+  if (stale) {
+    setStatus(reloadError ? `Couldn't read the price list: ${reloadError} Trying again…`
+      : 'The price list is reloading. Try again in a moment.', true);
+    return;
+  }
   if (!target || target.row === null) {            // no target shown yet (or no free row): look again first
     await refreshTarget();
     if (target && target.row !== null) setStatus('Check the row shown above, then pick again.', true);
@@ -215,13 +225,14 @@ async function start() {
   els.q.addEventListener('input', runSearch);
   els.q.addEventListener('keydown', onKey);
   els.q.focus();
-  await Promise.all([reloadCatalog(), refreshTarget()]);
+  // Watch for changes first, so an edit made while the first read runs isn't missed.
   try {
     await wb.onCatalogChanged(scheduleReload);
     wb.onSelectionChanged(scheduleTarget);
   } catch (e) {
     setStatus('Watching for changes failed: ' + (e.message || e), true);
   }
+  await Promise.all([reloadCatalog(), refreshTarget()]);
 }
 
 // dev/demo.html puts this pane next to a fake workbook and installs a fake Office.
