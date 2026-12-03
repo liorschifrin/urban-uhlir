@@ -24,3 +24,5 @@ settings.json
 # Excel add-in: npm packages and the manifest made for a hosted copy.
 node_modules/
 addin/manifest-hosted.xml
+# Tester kits: the full one holds the price list, never commit it.
+test-kit*.zip

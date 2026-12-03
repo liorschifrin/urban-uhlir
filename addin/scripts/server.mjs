@@ -20,7 +20,9 @@ const TYPES = {
 
 // web/ is the add-in; dev/ (demo page) and ../excel/sample_products.csv are for local previews only.
 function resolvePath(urlPath) {
-  const p = normalize(decodeURIComponent(urlPath.split('?')[0])).replace(/^([/\\])+/, '');
+  let decoded;
+  try { decoded = decodeURIComponent(urlPath.split('?')[0]); } catch { return null; }   // bad % escape
+  const p = normalize(decoded).replace(/^([/\\])+/, '');
   if (p.split(/[/\\]/).includes('..')) return null;
   if (p.startsWith('dev' + sep)) return join(ROOT, p);
   if (p === 'sample_products.csv') return join(ROOT, '..', 'excel', p);

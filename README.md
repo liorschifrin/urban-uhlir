@@ -141,7 +141,7 @@ Column B is the key, so it stays a typed value rather than a formula: a formula 
 
 `addin/` is an Office add-in: a panel docked at the side of Excel that searches the price list and fills the order lines, as an alternative to the VBA pop-up. It works in Excel for Mac, Windows and Excel on the web, needs no macros, and reads the products from the open workbook's `produkty` sheet, so there is no server-side data.
 
-**Using it.** Home tab → **Product Search** opens the panel. Type keywords in any order (accents and case don't matter, name or code), then:
+**Using it.** Home tab → **Urban Uhlíř** group → **Product Search** opens the panel ("Urban Uhlíř Product Search"). Type keywords in any order (accents and case don't matter, name or code), then:
 
 - Click a product, or choose it with **↑ ↓** and press **Enter**, to insert it. **Esc** clears the box.
 - The product goes into the row of the selected cell when that row is an order line (`ProductEntry`, rows 34–83, any column); otherwise into the first empty order line. The line under the panel's search box says which. The selection then moves down one row, so you can keep typing.
@@ -180,7 +180,7 @@ Without Excel: `node scripts/server.mjs --http`, then open http://localhost:3000
 
 1. Copy `addin/manifest.xml` into `~/Library/Containers/com.microsoft.Excel/Data/Documents/wef/` (create the `wef` folder if it isn't there). In Finder: Go → Go to Folder…, paste the path.
 2. Quit and reopen Excel, open a workbook (e.g. `excel/Example Search Enabled.xlsm`).
-3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Démos Product Search**. The **Product Search** button then appears on the Home tab.
+3. Home tab → **Add-ins** (or Insert → Add-ins → My Add-ins) → under **Developer Add-ins** choose **Urban Uhlíř Product Search**. The **Product Search** button then appears on the Home tab.
 
 `npm run sideload` does steps 1–2 for you (and `npm run stop` undoes it). On recent macOS, the terminal app may need permission to change Excel's folder (System Settings → Privacy & Security → App Management).
 
@@ -198,6 +198,9 @@ The local server is only for testing: the panel is just static files, so any htt
 
 - Panel: https://liorschifrin.github.io/urban-uhlir/taskpane.html
 - Manifest for users: https://liorschifrin.github.io/urban-uhlir/manifest.xml
+- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, no macros, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`, which add or remove the add-in's registry entry for the current user. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`.
+- **Private kit with the whole price list:** build a full workbook (Demos Katalog app, or `python update_workbook.py <combined.csv>`), then `python addin/scripts/make_test_kit.py --manifest addin/manifest-hosted.xml --out <folder> --workbook <that workbook>` writes `test-kit-full.zip`. It holds the account's prices: send it privately, never commit or publish it.
+- **Name and icon:** "Urban Uhlíř Product Search", in an "Urban Uhlíř" ribbon group. The icon (`addin/scripts/make_icons.py`) uses the company's gold and the U from its website icon, with a magnifying glass.
 
 Give users that manifest to sideload as above (on Windows, the Microsoft 365 admin center's **Integrated apps** can also deploy it to everyone). They need no Node.js, certificate or server, and changes reach them when the hosted files change (Excel may cache the panel until it is restarted). It needs **Settings → Pages → Source: GitHub Actions** once; **Actions → Publish add-in → Run workflow** publishes by hand.
 
