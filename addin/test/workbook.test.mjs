@@ -171,6 +171,32 @@ test('findOrderLines: a second table right below is not swallowed by the first',
   assert.deepEqual(found.rows, [5, 6, 7, 8]);
 });
 
+test('findOrderLines: a second table with its headings in other columns ends the first', () => {
+  const blank = () => ['', '', '', '', '', ''];
+  const values = Array.from({ length: 12 }, blank);
+  const formulas = Array.from({ length: 12 }, blank);
+  values[0] = ['kód', 'popis', 'cena', '', '', '']; formulas[0] = [...values[0]];
+  values[4] = ['', '', '', 'kód', 'popis', 'cena']; formulas[4] = [...values[4]];
+  for (const r of [1, 2]) formulas[r][2] = '=A1';
+  for (const r of [5, 6, 7]) { formulas[r][2] = '=A1'; formulas[r][5] = '=A1'; }   // formulas beside the second table too
+  const found = wbApi.findOrderLines(values, formulas);
+  assert.deepEqual([found.codeCol, found.rows], [3, [5, 6, 7]]);                     // the second table, in its own columns
+  formulas[6][5] = ''; formulas[7][5] = '';                                          // a smaller second table: the first wins,
+  const first = wbApi.findOrderLines(values, formulas);                              // and still ends above the other header
+  assert.deepEqual([first.codeCol, first.rows], [0, [1, 2]]);
+});
+
+test('findOrderLines: only an amount counts as a typed price', () => {
+  const rows = (typed) => {
+    const values = [['kód', 'popis', 'cena'], ['', '', ''], ['', '', ''], ['', '', ''], ['', '', '']];
+    const formulas = values.map((row) => [...row]);
+    formulas[1][2] = '=A1'; formulas[2][2] = typed; formulas[3][2] = '=A1';
+    return wbApi.findOrderLines(values, formulas).rows;
+  };
+  for (const price of [150, 0, '150', '1 250,50', '1250.5', '12,90']) assert.deepEqual(rows(price), [1, 2, 3], String(price));
+  for (const label of ['2026.12.08', '12 %', 'Kč', 'cena dohodou', '1.2.3', '']) assert.deepEqual(rows(label), [1, 3], label);
+});
+
 test('a pick stops when the order tab changed since the pane showed its target', async () => {
   const shown = await wbApi.getTarget();                    // on kalkulace
   wb.addSheet('zakázka');

@@ -22,6 +22,10 @@ except ImportError as error:  # Python without Tk, e.g. Homebrew without python-
 
 import download_categories
 
+if os.environ.get('CI'):   # A test that waits forever must end the run with a traceback, not hold the runner.
+    import faulthandler
+    faulthandler.dump_traceback_later(240, exit=True)
+
 
 def make_run(root, stamp, rows=10, failures=(), interrupted=False, reparsed=False):
     folder = root / f'Demos_recursive_{stamp}'
@@ -92,8 +96,33 @@ class AppHelperTests(unittest.TestCase):
             app.install_templates(replace=True)                  # "Restore the original templates"
             self.assertEqual(installed.read_bytes(), original)
             self.assertEqual(len(list((app.TEMPLATES / app.PREVIOUS_TEMPLATES).iterdir())), 2)
-            app.install_templates(replace=True)                  # nothing changed: nothing to keep
+            self.assertEqual(app.install_templates(replace=True), [])   # nothing changed: nothing to keep
             self.assertEqual(len(list((app.TEMPLATES / app.PREVIOUS_TEMPLATES).iterdir())), 2)
+
+    def test_a_template_that_cannot_be_replaced_is_left_as_it_was_and_tried_again(self):
+        with patch.object(app, 'TEMPLATES', self.root / 'Templates'), \
+             patch.object(app, 'SETTINGS_FILE', self.root / 'settings.json'):
+            self.assertEqual(app.install_templates(), [])
+            installed = app.TEMPLATES / app.TEMPLATE_NAME
+            original = installed.read_bytes()
+            installed.write_bytes(b'open in Excel')
+            rename = os.rename
+
+            def locked(source, target):                          # Windows: a file open in Excel cannot be moved
+                if Path(source) == installed:
+                    raise PermissionError('in use')
+                rename(source, target)
+
+            with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1), patch.object(app.os, 'rename', locked):
+                self.assertEqual(app.install_templates(), [app.TEMPLATE_NAME])
+                self.assertEqual(installed.read_bytes(), b'open in Excel')
+                self.assertEqual(sorted(p.name for p in app.list_templates()), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME])
+                self.assertFalse(list(app.TEMPLATES.glob(app.STAGED_PREFIX + '*')))
+                self.assertEqual(app.load_settings()['templates_version'], app.TEMPLATES_VERSION - 1)
+            with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1):
+                self.assertEqual(app.install_templates(), [])    # Excel closed: the next start finishes the update
+                self.assertEqual(installed.read_bytes(), original)
+                self.assertEqual(app.load_settings()['templates_version'], app.TEMPLATES_VERSION)
 
     def test_every_text_has_both_languages_with_the_same_placeholders(self):
         for key, (czech, english) in app.TEXT.items():
@@ -108,6 +137,16 @@ class AppHelperTests(unittest.TestCase):
         self.assertEqual(app.friendly_time(when, 'en'), '08 Nov 2026, 09:05')
         self.assertEqual(app.friendly_number(52268, 'cs'), '52\u00a0268')
         self.assertEqual(app.friendly_number(52268, 'en'), '52,268')
+
+    def test_output_a_console_cannot_show_still_reaches_the_log(self):
+        class Console:                                   # a Windows console in a Western code page
+            def write(self, text):
+                text.encode('cp1252')
+
+        messages = app.queue.Queue()
+        writer = app.QueueWriter(messages, Console())
+        writer.write('Wrote 20 products to Kuchyně 2026-12-08.xlsx\n')
+        self.assertIn('Kuchyně', messages.get_nowait()[1])
 
     def test_known_errors_are_explained(self):
         self.assertEqual(app.error_key(RuntimeError('Login was not confirmed. Check credentials.')), 'e_login')
@@ -136,6 +175,11 @@ class WindowTests(unittest.TestCase):
         patcher = patch.object(app, 'addin_installed', lambda: True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # A real dialog would wait for a click nobody makes: any dialog a test does not expect is an error.
+        for name in ('showerror', 'showwarning', 'showinfo', 'askyesno'):
+            patcher = patch.object(app.messagebox, name, side_effect=AssertionError(f'unexpected dialog: {name}'))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.old = make_run(self.data, '20261001T100000000000Z', rows=100)
         self.new = make_run(self.data, '20261015T100000000000Z', rows=52268, failures=[{}])
         make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)   # stopped: never offered
@@ -266,6 +310,20 @@ class WindowTests(unittest.TestCase):
             self.window.add_template()                                     # same name again: kept apart
             self.wait_until_idle()
         self.assertEqual(self.window.template_name, 'Zakázka Novák (2).xlsx')
+        self.assertFalse(list(app.TEMPLATES.glob(app.STAGED_PREFIX + '*')))            # nothing half-made is left
+
+    def test_a_failed_add_leaves_no_file_and_touches_no_template(self):
+        before = {p.name: p.read_bytes() for p in app.list_templates()}
+        source = self.data / 'Kalkulace.xlsx'                              # same name as a shipped template
+        shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, source)
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(source)), \
+             patch.object(app.make_template, 'make_template', side_effect=OSError('disk full')), \
+             patch.object(app.messagebox, 'showerror') as showerror:
+            self.window.add_template()
+            self.wait_until_idle()
+        showerror.assert_called_once()
+        self.assertEqual({p.name: p.read_bytes() for p in app.list_templates()}, before)
+        self.assertFalse(list(app.TEMPLATES.glob(app.STAGED_PREFIX + '*')))
 
     def test_a_file_that_is_not_a_kalkulace_workbook_is_refused(self):
         other = self.data / 'notes.xlsx'
