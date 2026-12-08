@@ -302,7 +302,8 @@ class ShippedTemplateTests(unittest.TestCase):
                     target.writestr(item, data)
             with self.assertRaises(SystemExit, msg=cell) as refused:
                 self.kit.check_sample_only(tampered)
-            self.assertNotIn(value.strip(), str(refused.exception))      # public logs: the place, not the value
+            message = str(refused.exception).split('.xlsx: ', 1)[1]     # after the file's (random) path
+            self.assertNotIn(value.strip(), message)                    # public logs: the place, not the value
 
     def test_hidden_leftovers_are_caught(self):
         folder = Path(tempfile.mkdtemp())
