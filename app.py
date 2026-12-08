@@ -459,7 +459,12 @@ class QueueWriter:
         if text:
             self.messages.put(('log', text))
             if self.original:
-                self.original.write(text)
+                try:
+                    self.original.write(text)
+                except (UnicodeError, OSError):
+                    # A console that cannot show the text (Czech letters in a Windows console) or
+                    # that has gone away must not break the task that is reporting.
+                    pass
 
     def flush(self):
         if self.original:

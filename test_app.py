@@ -138,6 +138,16 @@ class AppHelperTests(unittest.TestCase):
         self.assertEqual(app.friendly_number(52268, 'cs'), '52\u00a0268')
         self.assertEqual(app.friendly_number(52268, 'en'), '52,268')
 
+    def test_output_a_console_cannot_show_still_reaches_the_log(self):
+        class Console:                                   # a Windows console in a Western code page
+            def write(self, text):
+                text.encode('cp1252')
+
+        messages = app.queue.Queue()
+        writer = app.QueueWriter(messages, Console())
+        writer.write('Wrote 20 products to Kuchyně 2026-12-08.xlsx\n')
+        self.assertIn('Kuchyně', messages.get_nowait()[1])
+
     def test_known_errors_are_explained(self):
         self.assertEqual(app.error_key(RuntimeError('Login was not confirmed. Check credentials.')), 'e_login')
         self.assertEqual(app.error_key(ConnectionError('no route')), 'e_network')
