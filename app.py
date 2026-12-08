@@ -12,7 +12,6 @@ import queue
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import traceback
 from dataclasses import dataclass
@@ -40,8 +39,9 @@ DATA = Path.home() / 'Documents' / 'Urban Uhlir' if FROZEN else SOURCE
 TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
 BUNDLED_TEMPLATES = BUNDLE / 'excel'
 TEMPLATE_NAME = 'Kalkulace.xlsx'      # The template selected at first.
+STAGED_PREFIX = '.incoming-'              # Files being put into the templates folder; never listed.
 PREVIOUS_TEMPLATES = 'Previous versions'   # Subfolder for templates the app replaced.
-TEMPLATES_VERSION = 3                 # Raise when the shipped templates change: users then get the new ones.
+TEMPLATES_VERSION = 4                 # Raise when the shipped templates change: users then get the new ones.
 ICON = BUNDLE / 'addin' / 'web' / 'assets' / 'icon-128.png'
 SETTINGS_FILE = DATA / 'settings.json'
 ENV_FILE = DATA / '.env'
@@ -111,6 +111,10 @@ TEXT = {
     's_building': ('Vytvářím Excel', 'Creating the workbook'),
     's_installing': ('Instaluji doplněk do Excelu', 'Installing the add-in into Excel'),
     's_template': ('Připravuji šablonu', 'Preparing the template'),
+    's_templates_locked': ('Šablony se nepodařilo aktualizovat ({names}). Pokud je máte otevřené v Excelu, zavřete je '
+                           'a spusťte aplikaci znovu. Zatím se používá původní verze.',
+                           'The templates could not be updated ({names}). If they are open in Excel, close them '
+                           'and start the app again. The earlier version is used for now.'),
     's_template_added': ('Šablona {name} je přidána a vybrána. Při vytvoření Excelu se do ní doplní ceník.',
                          'Template {name} was added and selected. The price list is filled in when a workbook '
                          'is created.'),
@@ -323,26 +327,47 @@ def install_templates(replace=False):
     A template the user already has is kept, except once after an update that
     ships new templates (TEMPLATES_VERSION), or when replace is True. A template
     that gets replaced is never lost: it is first moved to "Previous versions".
+
+    Returns the names of templates that could not be put in place (e.g. open in
+    Excel on Windows). Those keep their old file, and the update is tried again
+    the next time the app starts.
     """
     if TEMPLATES.resolve() == BUNDLED_TEMPLATES.resolve():
-        return
+        return []
     updated = load_settings().get('templates_version') != TEMPLATES_VERSION
-    TEMPLATES.mkdir(parents=True, exist_ok=True)
+    failed = []
+    try:
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
+        for leftover in TEMPLATES.glob(f'{STAGED_PREFIX}*'):   # From a run that was interrupted.
+            leftover.unlink(missing_ok=True)
+    except OSError:
+        return [template.name for template in BUNDLED_TEMPLATES.glob('*.xlsx')]
     for template in BUNDLED_TEMPLATES.glob('*.xlsx'):
         target = TEMPLATES / template.name
-        if not target.exists():
-            shutil.copy2(template, target)
-        elif (replace or updated) and target.read_bytes() != template.read_bytes():
-            previous = TEMPLATES / PREVIOUS_TEMPLATES
-            previous.mkdir(exist_ok=True)
-            kept, number = previous / f'{target.stem} {datetime.now():%Y-%m-%d %H.%M.%S}{target.suffix}', 2
-            while kept.exists():   # Two replacements in the same second.
-                kept = kept.with_name(f'{kept.stem.split(" (")[0]} ({number}){kept.suffix}')
-                number += 1
-            shutil.move(target, kept)
-            shutil.copy2(template, target)
-    if updated:
+        staged = TEMPLATES / f'{STAGED_PREFIX}{template.name}'
+        try:
+            if target.exists() and not ((replace or updated) and target.read_bytes() != template.read_bytes()):
+                continue
+            shutil.copy2(template, staged)            # The new file is complete before the old one moves.
+            if target.exists():
+                previous = TEMPLATES / PREVIOUS_TEMPLATES
+                previous.mkdir(exist_ok=True)
+                kept, number = previous / f'{target.stem} {datetime.now():%Y-%m-%d %H.%M.%S}{target.suffix}', 2
+                while kept.exists():   # Two replacements in the same second.
+                    kept = kept.with_name(f'{kept.stem.split(" (")[0]} ({number}){kept.suffix}')
+                    number += 1
+                os.rename(target, kept)               # Fails, changing nothing, while Excel has it open.
+            os.rename(staged, target)
+        except OSError as error:
+            print(f'Template {template.name} could not be updated: {error}')
+            failed.append(template.name)
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass
+    if updated and not failed:
         save_settings(templates_version=TEMPLATES_VERSION)
+    return failed
 
 
 def load_settings():
@@ -502,7 +527,11 @@ class App(ttk.Frame):
         self.details = False
         self.choice = None              # Folder name of the chosen download, or NEW_DOWNLOAD.
         self.runs = []
-        install_templates()
+        self.templates_not_updated = []
+        try:
+            self.templates_not_updated = install_templates()
+        except Exception:   # The window must open whatever the templates folder is like.
+            traceback.print_exc()
         self.template_name = load_settings().get('template', TEMPLATE_NAME)
 
         root.title(APP_NAME)
@@ -528,6 +557,9 @@ class App(ttk.Frame):
         self.pump_timer = self.after(100, self.pump)
         self.tick_timer = self.after(1000, self.tick)
         self.bind('<Destroy>', self.stop_timers)
+        if self.templates_not_updated:
+            self.write_log('Templates not updated (in use?): ' + ', '.join(self.templates_not_updated) + '\n')
+            self.set_status('s_templates_locked', names=', '.join(self.templates_not_updated))
 
     def t(self, key, **values):
         return tr(self.lang, key, **values)
@@ -1062,34 +1094,54 @@ class App(ttk.Frame):
             messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
                                  parent=self.root)
             return
-        # The copy is made in a folder of its own and only then moved into place under a free
-        # name, so a failure can never touch a template that is already there.
-        staging = Path(tempfile.mkdtemp(prefix='demos-katalog-'))
-        staged = staging / 'template.xlsx'
+        # The copy is built under a hidden name in the templates folder itself (same disk), and
+        # only a finished file is renamed into the list: no half-written template, and a
+        # failure can never touch a template that is already there.
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
+        staged = TEMPLATES / f'{STAGED_PREFIX}{os.getpid()}-{source.stem[:40]}.tmp'
         samples = BUNDLED_TEMPLATES / make_template.SAMPLE_CSV.name
 
-        def done(_):
-            TEMPLATES.mkdir(parents=True, exist_ok=True)
-            target = new_template_path(source.name)
+        def work():
             try:
-                shutil.move(staged, target)
+                staged.unlink(missing_ok=True)
+                make_template.make_template(source, staged, samples)
+                for _ in range(100):                  # Another window may take the name first: try the next one.
+                    target = new_template_path(source.name)
+                    try:
+                        if os.name == 'nt':
+                            os.rename(staged, target)   # On Windows this refuses to replace a file.
+                        else:
+                            try:
+                                os.link(staged, target)   # Refuses too; the staged name is dropped below.
+                            except FileExistsError:
+                                raise
+                            except OSError:               # A disk without hard links.
+                                os.rename(staged, target)
+                        return target
+                    except FileExistsError:
+                        continue
+                raise FileExistsError(str(target))
             finally:
-                shutil.rmtree(staging, ignore_errors=True)
+                staged.unlink(missing_ok=True)
+
+        def done(target):
             self.set_status('s_template_added', name=target.name)
             self.select_template(target.name)
 
         def failed(error):
-            shutil.rmtree(staging, ignore_errors=True)
             messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
                                  parent=self.root)
 
-        self.start('template', lambda: make_template.make_template(source, staged, samples), done, failed)
+        self.start('template', work, done, failed)
 
     def restore_template(self):
         names = ', '.join(sorted(path.name for path in BUNDLED_TEMPLATES.glob('*.xlsx')))
         if messagebox.askyesno(APP_NAME, self.t('q_restore', name=names), parent=self.root):
-            install_templates(replace=True)
-            self.set_status('restored')
+            failed = install_templates(replace=True)
+            if failed:
+                self.set_status('s_templates_locked', names=', '.join(failed))
+            else:
+                self.set_status('restored')
             self.select_template(TEMPLATE_NAME)
 
 

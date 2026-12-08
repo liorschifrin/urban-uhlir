@@ -8,7 +8,9 @@ from the shared string table so the template stays small. The sample products
 update_workbook.py replaces them with the real price list.
 
 The template is a plain .xlsx: macros, any add-in reference saved by Excel, the
-old ProductEntry name and the folder path Excel records are left out.
+old ProductEntry name and the folder path Excel records are left out. So are the
+results Excel stored for every formula: in a workbook that was a real quote they
+hold real prices, and Excel works them out again when the file is opened.
 """
 import argparse
 import re
@@ -46,6 +48,14 @@ def clear_catalog(xml):
     last = max(wb.row_number(r) for r in kept)
     before = re.sub(r'<dimension\b[^>]*/>', f'<dimension ref="A1:P{last}"/>', before, count=1)
     return before + '<sheetData>' + ''.join(kept) + '</sheetData>' + after
+
+
+FORMULA_RESULT = re.compile(r'(<c\b[^>]*>\s*<f\b(?:[^>]*/>|[^>]*>(?:(?!</f>).)*</f>))\s*(?:<v>[^<]*</v>|<v/>)', re.S)
+
+
+def clear_formula_results(xml):
+    """Remove the stored result from every formula cell of a worksheet."""
+    return FORMULA_RESULT.sub(r'\1', xml)
 
 
 SHARED_CELL = re.compile(r'(<c\b[^>]*\bt="s"[^>]*>(?:(?!</c>).)*?<v>)(\d+)(</v>)', re.S)
@@ -95,6 +105,9 @@ def empty_copy(source, destination):
         parts = {n: original.read(n).decode('utf-8') for n in original.namelist()
                  if n.startswith('xl/worksheets/sheet') or n == 'xl/sharedStrings.xml'}
         parts[catalog] = clear_catalog(parts[catalog])
+        for name in parts:
+            if name.startswith('xl/worksheets/'):
+                parts[name] = clear_formula_results(parts[name])
         # Cached results such as the product count are stale until Excel recalculates.
         parts['xl/workbook.xml'] = tidy_workbook_xml(
             wb.recalculate_on_open(original.read('xl/workbook.xml').decode('utf-8')))

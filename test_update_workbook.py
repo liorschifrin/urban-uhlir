@@ -274,6 +274,7 @@ class ShippedTemplateTests(unittest.TestCase):
             has = lambda column, number: re.search(rf'<c r="{column}{number}"[^>]*>\s*<f', rows[number]) is not None
             order = [number for number in rows if has('D', number)]
             self.assertEqual((order[0], order[-1], len(order)), (35, 181, 144), template.name)
+            self.assertIsNone(make_template.FORMULA_RESULT.search(xml), template.name)   # no stored results
             for column in ('AI', 'E', 'H', 'L', 'N'):
                 self.assertEqual([n for n in order if not has(column, n)], [], f'{template.name} column {column}')
             for cell, formula in (('E4', 'SUBTOTAL(9,L35:L163)'), ('E5', 'SUBTOTAL(9,L165:L181)'),
@@ -324,7 +325,19 @@ class ShippedTemplateTests(unittest.TestCase):
         heading = tampered('heading.xlsx', lambda name, xml: xml if name.endswith('sharedStrings.xml') else
                            re.sub(r'<c r="Q1"[^>]*?(?:/>|>.*?</c>)', '', xml).replace(
                                '</row>', '<c r="Q1" t="inlineStr"><is><t>Tajná cena 123</t></is></c></row>', 1))
-        for path in (unused, formula, heading):
+        label = tampered('label.xlsx', lambda name, xml: xml.replace('Počet produktů', 'Tajná cena 123'))
+        cached = folder / 'cached.xlsx'                       # saved in Excel: results stored with the formulas
+        with ZipFile(self.templates[-1]) as source, ZipFile(cached, 'w') as target:
+            part = app.sheet_part(source, 'kalkulace')
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == part:
+                    text = re.sub(r'(<c r="D40"[^>]*><f>.*?</f>)', lambda m: m[1] + '<v>Tajná cena 123</v>',
+                                  data.decode('utf-8'), count=1, flags=re.S)
+                    self.assertIn('Tajná cena 123', text)
+                    data = text.encode('utf-8')
+                target.writestr(item, data)
+        for path in (unused, formula, heading, label, cached):
             with self.assertRaises(SystemExit, msg=path.name) as refused:
                 self.kit.check_sample_only(path)
             self.assertNotIn('Tajná', str(refused.exception))
@@ -385,6 +398,15 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(catalog['E2'], 'Real')
         self.assertNotIn('E3', catalog)  # Every sample row is gone.
         self.assertEqual(catalog['P3'], '7')
+
+    def test_template_does_not_keep_results_excel_stored_for_formulas(self):
+        xml = ('<row r="4"><c r="A4" t="str"><f>B4&amp;"x"</f><v>Tajná cena</v></c><c r="B4"><v>7</v></c>'
+               '<c r="C4"><f t="shared" si="1"/><v>12.5</v></c><c r="D4" t="str"><f>A4</f><v/></c>'
+               '<c r="E4"><f t="shared" ref="E4:E9" si="2">D4*2</f><v>3</v></c></row>')
+        cleared = make_template.clear_formula_results(xml)
+        self.assertEqual(cleared, '<row r="4"><c r="A4" t="str"><f>B4&amp;"x"</f></c><c r="B4"><v>7</v></c>'
+                                  '<c r="C4"><f t="shared" si="1"/></c><c r="D4" t="str"><f>A4</f></c>'
+                                  '<c r="E4"><f t="shared" ref="E4:E9" si="2">D4*2</f></c></row>')
 
     def test_filled_workbook_is_rejected_as_template(self):
         folder = Path(tempfile.mkdtemp())

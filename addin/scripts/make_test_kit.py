@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import excel_addin  # noqa: E402  (the repo root must be on the path first)
+import make_template  # noqa: E402
 import update_workbook  # noqa: E402
 
 TEMPLATE = ROOT / 'excel' / 'Kalkulace.xlsx'
@@ -38,6 +39,9 @@ KIT_FOLDER = 'Product Search test kit'
 WORKBOOK_NAME = 'Product Search test.xlsx'
 
 SAMPLE_CSV = ROOT / 'excel' / 'sample_products.csv'
+# The status cells beside the price list (P1 and P2 are formulas).
+STATUS_LABELS = {'O1': 'Počet produktů', 'O2': 'Řazení kategorií', 'O3': 'Duplicity',
+                 'P3': 'duplicitní kódy se zvýrazní červeně ve sloupci D'}
 
 
 NS = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
@@ -89,8 +93,10 @@ def check_sample_only(workbook: Path):
     produkty must be exactly what update_workbook.py writes from
     excel/sample_products.csv: the headings, the same rows in every column A to M
     (discounts and net prices included), and nothing else beside or below them
-    except the status cells O1:P3. No formulas outside those, and no text left
-    over in the workbook that no cell uses (what a removed price list leaves).
+    except the status cells O1:P3 with their known labels. No formulas outside
+    those, no text left over in the workbook that no cell uses (what a removed
+    price list leaves), and no stored formula results on any sheet (in a workbook
+    that was a real quote they hold real prices).
     Messages name the place only, never the value: they end up in public logs.
     """
     rows = update_workbook.read_combined_csv(SAMPLE_CSV)
@@ -115,6 +121,9 @@ def check_sample_only(workbook: Path):
         index = update_workbook.column_index(column)
         if (index > width and not (row <= 3 and column in ('O', 'P'))) or row > len(expected) + 1:
             refuse(f'produkty {column}{row} holds something outside the sample products.')
+    for cell, wanted in STATUS_LABELS.items():
+        if cells.get((int(cell[1:]), cell[0]), '') != wanted:
+            refuse(f'produkty {cell} is not the expected label.')
     for index, wanted in enumerate(headings, 1):
         column = update_workbook.excel_column(index)
         if cells.get((1, column), '') != wanted:
@@ -127,10 +136,15 @@ def check_sample_only(workbook: Path):
 
     with zipfile.ZipFile(workbook) as z:
         catalog = z.read(update_workbook.sheet_part(z, update_workbook.CATALOG_SHEET)).decode('utf-8')
-        for reference in re.findall(r'<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>\s*<f\b', catalog):
+        formulas = re.findall(r'<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>\s*<f\b', catalog)
+        for reference in formulas:
             if reference not in ('P1', 'P2'):
                 refuse(f'produkty {reference} holds a formula outside the status cells.')
+        if sorted(formulas) != ['P1', 'P2']:
+            refuse('produkty P1 and P2 must hold the status formulas.')
         sheets = [z.read(n).decode('utf-8') for n in z.namelist() if n.startswith('xl/worksheets/') and n.endswith('.xml')]
+        if any(make_template.FORMULA_RESULT.search(xml) for xml in sheets):
+            refuse('A sheet stores formula results (the workbook was saved in Excel).')
         used = {int(m) for xml in sheets for m in re.findall(r'<c\b[^>]*\bt="s"[^>]*>(?:(?!</c>).)*?<v>(\d+)</v>', xml, re.S)}
         total = len(update_workbook.shared_strings(z))
     if len(used) != total:

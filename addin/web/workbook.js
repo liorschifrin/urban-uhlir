@@ -24,8 +24,9 @@ const TABLE_GAP = 2;                          // rows without a price in a row t
 const isEmpty = (v) => v === null || v === undefined || String(v).trim() === '';
 const plain = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 const isFormula = (v) => typeof v === 'string' && v.startsWith('=');
-// A typed price: a number, or text that reads as one ("1 250,50").
-const isNumber = (v) => typeof v === 'number' || (typeof v === 'string' && /^\d[\d\s.,]*$/.test(v.trim()));
+// A typed price: a number, or text that reads as one amount ("1250", "1 250,50", "1250.5").
+const isNumber = (v) => typeof v === 'number'
+  || (typeof v === 'string' && /^(\d+|\d{1,3}([ \u00a0]\d{3})+)([.,]\d+)?$/.test(v.trim()));
 
 // An error the pane can show in the user's language: code + the tab it is about.
 export class WorkbookError extends Error {
@@ -98,41 +99,47 @@ export async function loadCatalog(onProgress) {
 // {error: 'noHeader' | 'noOrderRows'}. rows lists the order lines only.
 //
 // A row is an order line when its price cell holds a formula, or a typed number
-// (someone replaced the formula with a price) with formula rows on both sides.
+// (someone replaced the formula with a price) with formula rows on both sides:
+// a typed price on the very first or last row takes that row out of the table.
 // Any other row (empty price cell, or text in it) is a section heading or a
 // spacer: skipped, and more than TABLE_GAP of them in a row end the table, as
 // does another header row. When the headings appear more than once, the one
 // with the most order lines under it is the order table.
 export function findOrderLines(values, formulas) {
-  let best = null;
-  let sawHeader = false;
+  // Every place the two headings stand side by side, and the rows that hold any of them.
+  const headers = [];
   for (let r = 0; r < values.length; r++) {
     for (let c = 0; c + 2 < values[r].length; c++) {
-      if (plain(values[r][c]) !== 'kod' || plain(values[r][c + 1]) !== 'popis') continue;
-      sawHeader = true;
-      const priceCol = c + 2;
-      const isHeader = (row) => plain(values[row][c]) === 'kod' && plain(values[row][c + 1]) === 'popis';
-      const kind = (row) => {
-        const v = row < formulas.length ? formulas[row][priceCol] : '';
-        if (isFormula(v)) return 'formula';
-        return isNumber(v) ? 'typed' : 'none';
-      };
-      let first = -1;
-      for (let row = r + 1; row <= r + 1 + HEADER_GAP; row++) if (kind(row) === 'formula') { first = row; break; }
-      if (first < 0) continue;
-      const rows = [first];
-      for (let row = first + 1, gap = 0; row < formulas.length && gap <= TABLE_GAP && !isHeader(row); row++) {
-        if (kind(row) === 'none') gap += 1; else { rows.push(row); gap = 0; }
-      }
-      while (kind(rows[rows.length - 1]) !== 'formula') rows.pop();   // a label under the table is not an order line
-      if (!best || rows.length > best.rows.length) {
-        const catCol = c > 0 && plain(values[r][c - 1]) === 'kategorie' ? c - 1 : -1;
-        best = { headerRow: r, catCol, codeCol: c, nameCol: c + 1, rows };
-      }
+      if (plain(values[r][c]) === 'kod' && plain(values[r][c + 1]) === 'popis') headers.push({ r, c });
+    }
+  }
+  const headerRows = new Set(headers.map((h) => h.r));
+  let best = null;
+  for (const { r, c } of headers) {
+    const priceCol = c + 2;
+    const kind = (row) => {
+      const v = row < formulas.length ? formulas[row][priceCol] : '';
+      if (isFormula(v)) return 'formula';
+      return isNumber(v) ? 'typed' : 'none';
+    };
+    let first = -1;
+    for (let row = r + 1; row <= r + 1 + HEADER_GAP && !headerRows.has(row); row++) {
+      if (kind(row) === 'formula') { first = row; break; }
+    }
+    if (first < 0) continue;
+    const rows = [first];
+    // The table ends at the next header row, wherever on that row its headings are.
+    for (let row = first + 1, gap = 0; row < formulas.length && gap <= TABLE_GAP && !headerRows.has(row); row++) {
+      if (kind(row) === 'none') gap += 1; else { rows.push(row); gap = 0; }
+    }
+    while (kind(rows[rows.length - 1]) !== 'formula') rows.pop();   // a number under the table is not an order line
+    if (!best || rows.length > best.rows.length) {
+      const catCol = c > 0 && plain(values[r][c - 1]) === 'kategorie' ? c - 1 : -1;
+      best = { headerRow: r, catCol, codeCol: c, nameCol: c + 1, rows };
     }
   }
   if (best) return best;
-  return { error: sawHeader ? 'noOrderRows' : 'noHeader' };
+  return { error: headers.length ? 'noOrderRows' : 'noHeader' };
 }
 
 async function entryInfo(ctx) {
