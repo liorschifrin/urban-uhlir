@@ -264,6 +264,22 @@ class ShippedTemplateTests(unittest.TestCase):
                 self.assertNotIn('absPath', book.read('xl/workbook.xml').decode())
                 self.assertIn('<dc:creator></dc:creator>', book.read('docProps/core.xml').decode())
 
+    def test_every_order_row_can_price_a_product(self):
+        """Each order row needs the lookup helper (AI) its price formulas read, and the recap
+        must add up the whole table: materials (sections A, B) and other costs (C, D)."""
+        for template in self.templates:
+            with ZipFile(template) as book:
+                xml = book.read(app.sheet_part(book, 'kalkulace')).decode('utf-8')
+            rows = {app.row_number(row): row for row in app.sheet_rows(xml)[1]}
+            has = lambda column, number: re.search(rf'<c r="{column}{number}"[^>]*>\s*<f', rows[number]) is not None
+            order = [number for number in rows if has('D', number)]
+            self.assertEqual((order[0], order[-1], len(order)), (35, 181, 144), template.name)
+            for column in ('AI', 'E', 'H', 'L', 'N'):
+                self.assertEqual([n for n in order if not has(column, n)], [], f'{template.name} column {column}')
+            for cell, formula in (('E4', 'SUBTOTAL(9,L35:L163)'), ('E5', 'SUBTOTAL(9,L165:L181)'),
+                                  ('N4', 'SUBTOTAL(9,AH35:AH163)'), ('N5', 'SUBTOTAL(9,AH165:AH181)')):
+                self.assertIn(f'<f>{formula}</f>', rows[int(cell[1:])], f'{template.name} {cell}')
+
     def test_other_prices_in_the_sample_rows_are_caught(self):
         folder = Path(tempfile.mkdtemp())
         for cell, value in (('K2', '37'), ('M2', '      28,92'), ('E30', 'Tajný produkt'), ('R9', 'poznámka')):
@@ -283,8 +299,35 @@ class ShippedTemplateTests(unittest.TestCase):
                             xml = xml.replace('</sheetData>', f'<row r="{number}">{new}</row></sheetData>')
                         data = xml.encode('utf-8')
                     target.writestr(item, data)
-            with self.assertRaises(SystemExit, msg=cell):
+            with self.assertRaises(SystemExit, msg=cell) as refused:
                 self.kit.check_sample_only(tampered)
+            self.assertNotIn(value.strip(), str(refused.exception))      # public logs: the place, not the value
+
+    def test_hidden_leftovers_are_caught(self):
+        folder = Path(tempfile.mkdtemp())
+
+        def tampered(name, change):
+            path = folder / name
+            with ZipFile(self.templates[-1]) as source, ZipFile(path, 'w') as target:
+                catalog = app.sheet_part(source, app.CATALOG_SHEET)
+                for item in source.infolist():
+                    text = source.read(item.filename)
+                    if item.filename in (catalog, 'xl/sharedStrings.xml'):
+                        text = change(item.filename, text.decode('utf-8')).encode('utf-8')
+                    target.writestr(item, text)
+            return path
+
+        unused = tampered('unused.xlsx', lambda name, xml: xml.replace('</sst>', '<si><t>Tajná cena 123</t></si></sst>')
+                          if name.endswith('sharedStrings.xml') else xml)
+        formula = tampered('formula.xlsx', lambda name, xml: xml if name.endswith('sharedStrings.xml') else
+                           xml.replace('</sheetData>', '<row r="40"><c r="B40"><f>"Tajná cena 123"</f></c></row></sheetData>'))
+        heading = tampered('heading.xlsx', lambda name, xml: xml if name.endswith('sharedStrings.xml') else
+                           re.sub(r'<c r="Q1"[^>]*?(?:/>|>.*?</c>)', '', xml).replace(
+                               '</row>', '<c r="Q1" t="inlineStr"><is><t>Tajná cena 123</t></is></c></row>', 1))
+        for path in (unused, formula, heading):
+            with self.assertRaises(SystemExit, msg=path.name) as refused:
+                self.kit.check_sample_only(path)
+            self.assertNotIn('Tajná', str(refused.exception))
 
 
 class RepeatTests(unittest.TestCase):

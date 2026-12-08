@@ -12,6 +12,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 from dataclasses import dataclass
@@ -40,7 +41,7 @@ TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
 BUNDLED_TEMPLATES = BUNDLE / 'excel'
 TEMPLATE_NAME = 'Kalkulace.xlsx'      # The template selected at first.
 PREVIOUS_TEMPLATES = 'Previous versions'   # Subfolder for templates the app replaced.
-TEMPLATES_VERSION = 2                 # Raise when the shipped templates change: users then get the new ones.
+TEMPLATES_VERSION = 3                 # Raise when the shipped templates change: users then get the new ones.
 ICON = BUNDLE / 'addin' / 'web' / 'assets' / 'icon-128.png'
 SETTINGS_FILE = DATA / 'settings.json'
 ENV_FILE = DATA / '.env'
@@ -388,7 +389,7 @@ def addin_installed():
 def open_path(path):
     """Open a file or folder with its default app (Excel, Finder, Explorer)."""
     if sys.platform == 'darwin':
-        subprocess.Popen(['open', str(path)])
+        subprocess.run(['open', str(path)], check=True, capture_output=True)   # Fails when nothing can open it.
     elif os.name == 'nt':
         os.startfile(path)  # noqa: S606 - opening the user's own file
     else:
@@ -671,7 +672,7 @@ class App(ttk.Frame):
         """Open a file or folder (or show it in its folder), telling the user if that fails."""
         try:
             (reveal if show_in_folder else open_path)(path)
-        except OSError as error:   # E.g. Windows without Excel: nothing is registered to open .xlsx.
+        except (OSError, subprocess.SubprocessError) as error:   # E.g. no Excel: nothing opens .xlsx files.
             print(f'Could not open {path}: {error}')
             messagebox.showerror(APP_NAME, self.t('e_open', path=path), parent=self.root)
 
@@ -1061,20 +1062,28 @@ class App(ttk.Frame):
             messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
                                  parent=self.root)
             return
-        TEMPLATES.mkdir(parents=True, exist_ok=True)
-        target = new_template_path(source.name)
+        # The copy is made in a folder of its own and only then moved into place under a free
+        # name, so a failure can never touch a template that is already there.
+        staging = Path(tempfile.mkdtemp(prefix='demos-katalog-'))
+        staged = staging / 'template.xlsx'
+        samples = BUNDLED_TEMPLATES / make_template.SAMPLE_CSV.name
 
         def done(_):
+            TEMPLATES.mkdir(parents=True, exist_ok=True)
+            target = new_template_path(source.name)
+            try:
+                shutil.move(staged, target)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
             self.set_status('s_template_added', name=target.name)
             self.select_template(target.name)
 
         def failed(error):
-            target.unlink(missing_ok=True)
+            shutil.rmtree(staging, ignore_errors=True)
             messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
                                  parent=self.root)
 
-        samples = BUNDLED_TEMPLATES / make_template.SAMPLE_CSV.name
-        self.start('template', lambda: make_template.make_template(source, target, samples), done, failed)
+        self.start('template', lambda: make_template.make_template(source, staged, samples), done, failed)
 
     def restore_template(self):
         names = ', '.join(sorted(path.name for path in BUNDLED_TEMPLATES.glob('*.xlsx')))

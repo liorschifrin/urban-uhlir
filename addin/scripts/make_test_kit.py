@@ -87,12 +87,17 @@ def check_sample_only(workbook: Path):
     """The public kit (and the public repository) may only hold the sample products.
 
     produkty must be exactly what update_workbook.py writes from
-    excel/sample_products.csv: the same rows, every column A to M (discounts and
-    net prices included), and nothing else beside or below them.
+    excel/sample_products.csv: the headings, the same rows in every column A to M
+    (discounts and net prices included), and nothing else beside or below them
+    except the status cells O1:P3. No formulas outside those, and no text left
+    over in the workbook that no cell uses (what a removed price list leaves).
+    Messages name the place only, never the value: they end up in public logs.
     """
-    expected, _ = update_workbook.catalog_rows(update_workbook.read_combined_csv(SAMPLE_CSV))
-    cells = {key: value.strip() for key, value in produkty_cells(workbook).items() if value.strip()}
+    rows = update_workbook.read_combined_csv(SAMPLE_CSV)
+    expected, _ = update_workbook.catalog_rows(rows)
     width = update_workbook.CATALOG_COLUMNS
+    headings = ['Kategorie', *rows[0][1:width]]
+    cells = {key: value.strip() for key, value in produkty_cells(workbook).items() if value.strip()}
 
     def same(found, wanted):
         if found == wanted.strip():
@@ -104,19 +109,32 @@ def check_sample_only(workbook: Path):
 
     def refuse(why):
         raise SystemExit(f'{workbook}: {why} The public kit must only have the sample products from '
-                         f'{SAMPLE_CSV.name}; reset the template with make_template.py before publishing.')
+                         f'{SAMPLE_CSV.name}; make the template again with make_template.py before publishing.')
 
-    for (row, column), value in sorted(cells.items()):
+    for (row, column) in sorted(cells):
         index = update_workbook.column_index(column)
-        if row == 1 or (index > width and row <= 3):
-            continue                                   # the headings, and the status cells in O1:P3
-        if index > width or row > len(expected) + 1:
-            refuse(f'produkty {column}{row} holds {value!r}, outside the sample products.')
+        if (index > width and not (row <= 3 and column in ('O', 'P'))) or row > len(expected) + 1:
+            refuse(f'produkty {column}{row} holds something outside the sample products.')
+    for index, wanted in enumerate(headings, 1):
+        column = update_workbook.excel_column(index)
+        if cells.get((1, column), '') != wanted:
+            refuse(f'produkty {column}1 is not the expected heading.')
     for number, wanted in enumerate(expected, 2):
         for index, value in enumerate(wanted, 1):
             column = update_workbook.excel_column(index)
             if not same(cells.get((number, column), ''), value):
-                refuse(f'produkty {column}{number} is {cells.get((number, column), "")!r}, not the sample value {value.strip()!r}.')
+                refuse(f'produkty {column}{number} differs from the sample product.')
+
+    with zipfile.ZipFile(workbook) as z:
+        catalog = z.read(update_workbook.sheet_part(z, update_workbook.CATALOG_SHEET)).decode('utf-8')
+        for reference in re.findall(r'<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>\s*<f\b', catalog):
+            if reference not in ('P1', 'P2'):
+                refuse(f'produkty {reference} holds a formula outside the status cells.')
+        sheets = [z.read(n).decode('utf-8') for n in z.namelist() if n.startswith('xl/worksheets/') and n.endswith('.xml')]
+        used = {int(m) for xml in sheets for m in re.findall(r'<c\b[^>]*\bt="s"[^>]*>(?:(?!</c>).)*?<v>(\d+)</v>', xml, re.S)}
+        total = len(update_workbook.shared_strings(z))
+    if len(used) != total:
+        refuse(f'{total - len(used)} texts are stored in the workbook that no cell uses.')
 
 
 def test_workbook(template: Path, manifest: str) -> bytes:

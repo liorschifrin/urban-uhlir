@@ -142,7 +142,7 @@ Formulas, formatting, validation and other sheets are copied unchanged. Whole-nu
 
 ## How the workbook works
 
-On `kalkulace`, the rows under the **kód** and **popis** headings are the order lines. The search panel writes the product **code** into the kód column (B) and the name into popis (C). Everything else follows from formulas:
+On `kalkulace`, the rows under the **kód** and **popis** headings are the order lines: in the shipped templates rows 35–181, in four sections (A: 35–64, B: 66–163, C: 165–174, D: 176–181) with a heading row before each. The recap at the top adds sections A and B as **celkem materiál** and sections C and D as **celkem ostatní**. The search panel writes the product **code** into the kód column (B) and the name into popis (C). Everything else follows from formulas:
 
 - AI (helper) = `MATCH(B, produkty!D:D, 0)`: the product's row in `produkty`
 - D (list price), E (my discount) = `INDEX(produkty!I/K, AI)`
