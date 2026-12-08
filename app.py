@@ -158,10 +158,12 @@ TEXT = {
     'addin_no_excel': ('V tomto počítači zatím nebyl spuštěn Excel. Otevřete jednou Excel, zavřete ho '
                        'a zkuste to znovu.',
                        'Excel has not been opened on this computer yet. Open Excel once, close it and try again.'),
-    'addin_manual': ('Počítač nedovolil doplněk nainstalovat automaticky.\n\nOtevřel jsem dvě složky: '
-                     'přetáhněte soubor\n{file}\ndo složky\n{folder}\na potom ukončete a znovu otevřete Excel.',
-                     'This computer did not allow the automatic install.\n\nTwo folders are now open: drag '
-                     'the file\n{file}\ninto the folder\n{folder}\nthen quit Excel and open it again.'),
+    'addin_manual': ('Počítač nedovolil doplněk nainstalovat automaticky.\n\nZkopírujte soubor\n{file}\n'
+                     '(právě se zobrazil ve Finderu) do složky\n{folder}\n\nPokud složka „{name}“ neexistuje, '
+                     'vytvořte ji. Potom ukončete a znovu otevřete Excel.',
+                     'This computer did not allow the automatic install.\n\nCopy the file\n{file}\n'
+                     '(now shown in Finder) into the folder\n{folder}\n\nIf the “{name}” folder does not exist, '
+                     'create it. Then quit Excel and open it again.'),
     'q_restore': ('Nahradit šablony dodané s aplikací ({name}) jejich původní verzí?\n\n'
                   'Vaše úpravy těchto šablon se ztratí. Šablony, které jste přidali, zůstanou.',
                   'Replace the templates that came with the app ({name}) with their original versions?\n\n'
@@ -194,6 +196,8 @@ TEXT = {
                            's listy „produkty“ a „nastavení“, jako původní šablona.\n\n{detail}',
                            'This file cannot be used as a template. A template must be an Excel workbook (.xlsx) '
                            'with the tabs “produkty” and “nastavení”, like the original template.\n\n{detail}'),
+    'e_open': ('Soubor se nepodařilo otevřít. Je v tomto počítači nainstalovaný Excel?\n\n{path}',
+               'The file could not be opened. Is Excel installed on this computer?\n\n{path}'),
     'e_generic': ('Něco se nepovedlo.\n\n{detail}', 'Something went wrong.\n\n{detail}'),
 }
 
@@ -505,9 +509,11 @@ class App(ttk.Frame):
         self.heading_font = tkfont.nametofont('TkDefaultFont').copy()
         self.heading_font.configure(size=self.heading_font.cget('size') + 4, weight='bold')
         root.bind('<F5>', lambda _: self.refresh())
+        self.worker = None              # The thread of the task that is running or ran last.
         self.build_window()
-        self.after(100, self.pump)
-        self.after(1000, self.tick)
+        self.pump_timer = self.after(100, self.pump)
+        self.tick_timer = self.after(1000, self.tick)
+        self.bind('<Destroy>', self.stop_timers)
 
     def t(self, key, **values):
         return tr(self.lang, key, **values)
@@ -577,10 +583,10 @@ class App(ttk.Frame):
         row = ttk.Frame(frame)
         row.grid(row=3, column=0, sticky='ew', pady=(4, 0))
         self.open_button = ttk.Button(row, text=self.t('excel_open'),
-                                      command=lambda: self.workbook and open_path(self.workbook))
+                                      command=lambda: self.workbook and self.open(self.workbook))
         self.open_button.pack(side='left')
         self.reveal_button = ttk.Button(row, text=self.t('excel_reveal'),
-                                        command=lambda: self.workbook and reveal(self.workbook))
+                                        command=lambda: self.workbook and self.open(self.workbook, show_in_folder=True))
         self.reveal_button.pack(side='left', padx=(6, 0))
 
         # 3. Add-in
@@ -621,13 +627,13 @@ class App(ttk.Frame):
         advanced.add_command(label=self.t('menu_login'), command=self.ask_login)
         advanced.add_separator()
         advanced.add_command(label=self.t('menu_template'),
-                             command=lambda: self.template.exists() and open_path(self.template))
-        advanced.add_command(label=self.t('menu_templates'), command=lambda: open_path(TEMPLATES))
+                             command=lambda: self.template.exists() and self.open(self.template))
+        advanced.add_command(label=self.t('menu_templates'), command=lambda: self.open(TEMPLATES))
         advanced.add_command(label=self.t('menu_restore'), command=self.restore_template)
         advanced.add_separator()
-        advanced.add_command(label=self.t('menu_data'), command=lambda: open_path(DATA))
+        advanced.add_command(label=self.t('menu_data'), command=lambda: self.open(DATA))
         advanced.add_command(label=self.t('menu_run'),
-                             command=lambda: self.runs and open_path(self.runs[0].folder))
+                             command=lambda: self.runs and self.open(self.runs[0].folder))
         menu.add_cascade(label=self.t('menu'), menu=advanced)
         self.root.config(menu=menu)
 
@@ -647,6 +653,14 @@ class App(ttk.Frame):
             self.lang = lang
             save_settings(language=lang)
             self.build_window()
+
+    def open(self, path, show_in_folder=False):
+        """Open a file or folder (or show it in its folder), telling the user if that fails."""
+        try:
+            (reveal if show_in_folder else open_path)(path)
+        except OSError as error:   # E.g. Windows without Excel: nothing is registered to open .xlsx.
+            print(f'Could not open {path}: {error}')
+            messagebox.showerror(APP_NAME, self.t('e_open', path=path), parent=self.root)
 
     def toggle_details(self):
         self.details = not self.details
@@ -785,7 +799,16 @@ class App(ttk.Frame):
             percent = f'{self.percent} %  ·  ' if self.percent is not None else ''
             self.progress_text.config(text=f'{percent}{elapsed}')
         if reschedule:
-            self.after(1000, self.tick)
+            self.tick_timer = self.after(1000, self.tick)
+
+    def stop_timers(self, event):
+        """The window is closing: cancel the two repeating timers."""
+        if event.widget is self:
+            for timer in (self.pump_timer, self.tick_timer):
+                try:
+                    self.after_cancel(timer)
+                except tk.TclError:
+                    pass
 
     # ---- background tasks ----
 
@@ -809,7 +832,8 @@ class App(ttk.Frame):
                 traceback.print_exc(file=sys.stdout)
                 self.messages.put(('done', (task, done, failed, None, error)))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self.worker = threading.Thread(target=worker, daemon=True)
+        self.worker.start()
 
     def pump(self):
         """Move worker output into the GUI (tkinter may only be touched from this thread)."""
@@ -830,19 +854,23 @@ class App(ttk.Frame):
                         continue
                     self.task = None
                     self.busy = False
-                    if error:
-                        self.set_status()
-                        self.refresh()
-                        (failed or self.failed)(error)
-                    else:
-                        self.set_status('done')
-                        self.refresh()
-                        if done:
+                    self.set_status(None if error else 'done')
+                    self.refresh()
+                    try:
+                        if error:
+                            (failed or self.failed)(error)
+                        elif done:
                             done(result)
+                    except Exception as problem:   # A broken follow-up must not stop the window working.
+                        traceback.print_exc(file=sys.stdout)
+                        self.failed(problem)
                     self.refresh()
         except queue.Empty:
             pass
-        self.after(100, self.pump)
+        except Exception:   # Whatever happens, keep reading the workers' messages.
+            traceback.print_exc(file=sys.__stderr__ or sys.stdout)
+        finally:
+            self.pump_timer = self.after(100, self.pump)
 
     def failed(self, error):
         """Tell the user about a failed task, in their language where the cause is known."""
@@ -953,7 +981,7 @@ class App(ttk.Frame):
             def offer_to_open():
                 if messagebox.askyesno(APP_NAME, self.t('q_open', name=output.name, count=self.number(count),
                                                         categories=len(categories)), parent=self.root):
-                    open_path(output)
+                    self.open(output)
 
             if not addin_installed() and messagebox.askyesno(APP_NAME, self.t('q_install_first'),
                                                              parent=self.root):
@@ -985,17 +1013,17 @@ class App(ttk.Frame):
             if isinstance(error, excel_addin.ExcelNotFound):
                 messagebox.showwarning(APP_NAME, self.t('addin_no_excel'), parent=self.root)
             elif isinstance(error, excel_addin.ManualInstall):
-                reveal(error.manifest)
-                folder = error.folder
-                for candidate in (error.folder, *error.folder.parents[:2]):
+                # Show the saved file, and Excel's folder (or the nearest one above it that exists).
+                self.open(error.manifest, show_in_folder=True)
+                for folder in (error.folder, *error.folder.parents[:2]):
                     try:
-                        if candidate.is_dir():
-                            folder = candidate
-                            open_path(candidate)
+                        if folder.is_dir():
+                            self.open(folder)
                             break
                     except OSError:
                         continue
-                messagebox.showinfo(APP_NAME, self.t('addin_manual', file=error.manifest.name, folder=folder),
+                messagebox.showinfo(APP_NAME, self.t('addin_manual', file=error.manifest.name,
+                                                     folder=error.folder, name=error.folder.name),
                                     parent=self.root)
             else:
                 self.failed(error)

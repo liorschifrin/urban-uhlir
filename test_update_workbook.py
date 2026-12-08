@@ -1,5 +1,7 @@
 """Offline checks for update_workbook.py and make_template.py on a small synthetic workbook."""
 import csv
+import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -237,6 +239,52 @@ class PlainWorkbookTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         second.write_bytes(b'x')
         self.assertNotIn(app.default_output(self.filled, self.folder), (first, second))
+
+
+class ShippedTemplateTests(unittest.TestCase):
+    """The templates in excel/ are public: sample products only, no macros, no names."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location('make_test_kit', root / 'addin/scripts/make_test_kit.py')
+        cls.kit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.kit)
+        cls.templates = sorted((root / 'excel').glob('*.xlsx'))
+
+    def test_every_shipped_template_holds_only_the_sample_products(self):
+        self.assertEqual([t.name for t in self.templates], ['Kalkulace - Kitchen.xlsx', 'Kalkulace.xlsx'])
+        for template in self.templates:
+            self.kit.check_sample_only(template)
+            self.assertEqual(app.catalog_product_count(template), 20)
+            with ZipFile(template) as book:
+                names = book.namelist()
+                self.assertFalse([n for n in names if 'vbaProject' in n or 'webextension' in n], template.name)
+                self.assertNotIn('ProductEntry', book.read('xl/workbook.xml').decode())
+                self.assertNotIn('absPath', book.read('xl/workbook.xml').decode())
+                self.assertIn('<dc:creator></dc:creator>', book.read('docProps/core.xml').decode())
+
+    def test_other_prices_in_the_sample_rows_are_caught(self):
+        folder = Path(tempfile.mkdtemp())
+        for cell, value in (('K2', '37'), ('M2', '      28,92'), ('E30', 'Tajný produkt'), ('R9', 'poznámka')):
+            tampered = folder / f'{cell}.xlsx'
+            with ZipFile(self.templates[-1]) as source, ZipFile(tampered, 'w') as target:
+                part = app.sheet_part(source, app.CATALOG_SHEET)
+                for item in source.infolist():
+                    data = source.read(item.filename)
+                    if item.filename == part:
+                        xml = data.decode('utf-8')
+                        number = int(cell[1:])
+                        new = f'<c r="{cell}" t="inlineStr"><is><t>{value}</t></is></c>'
+                        old = re.search(rf'<c r="{cell}"[^>]*?(?:/>|>.*?</c>)', xml, re.S)
+                        if old:
+                            xml = xml[:old.start()] + new + xml[old.end():]
+                        else:
+                            xml = xml.replace('</sheetData>', f'<row r="{number}">{new}</row></sheetData>')
+                        data = xml.encode('utf-8')
+                    target.writestr(item, data)
+            with self.assertRaises(SystemExit, msg=cell):
+                self.kit.check_sample_only(tampered)
 
 
 class RepeatTests(unittest.TestCase):

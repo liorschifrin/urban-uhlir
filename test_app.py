@@ -1,5 +1,6 @@
 """Offline checks for the desktop app's data helpers (no window is opened)."""
 import csv as csv_module
+import gc
 import json
 import os
 import re
@@ -110,7 +111,6 @@ class AppHelperTests(unittest.TestCase):
 
 
 @unittest.skipIf(app is None, 'tkinter is not available')
-@unittest.skipIf(os.environ.get('CI'), 'Tk aborts on the CI runners when several windows and worker threads mix')
 class WindowTests(unittest.TestCase):
     """The window itself (needs a display)."""
 
@@ -119,7 +119,7 @@ class WindowTests(unittest.TestCase):
             self.root = app.tk.Tk()
         except app.tk.TclError as error:
             self.skipTest(f'no display: {error}')
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.close_window)
         self.data = Path(tempfile.mkdtemp())
         for name, value in (('DATA', self.data), ('TEMPLATES', self.data / 'Templates'),
                             ('SETTINGS_FILE', self.data / 'settings.json'), ('ENV_FILE', self.data / '.env')):
@@ -136,6 +136,29 @@ class WindowTests(unittest.TestCase):
         # Let Tk show the window now: one destroyed before it was ever shown crashes Tk 9 on a Mac
         # when a later test processes events.
         self.root.update()
+
+    def close_window(self):
+        """Tk objects must be destroyed and freed on this thread, with no worker thread left running:
+        freed from another thread, or by a later test, Tk aborts the whole test run."""
+        window = getattr(self, 'window', None)
+        if window is not None and window.worker is not None:
+            window.worker.join(10)
+        self.root.update()
+        self.root.destroy()
+        self.window = self.root = window = None
+        gc.collect()
+
+    def test_a_failing_follow_up_does_not_stop_the_window(self):
+        def broken(result):
+            raise OSError('nothing is registered to open this file')
+
+        with patch.object(app.messagebox, 'showerror') as showerror:
+            self.window.start('build', lambda: 1, broken)
+            self.wait_until_idle()
+        showerror.assert_called_once()
+        self.window.start('build', lambda: 2, lambda result: self.window.set_status('done'))
+        self.wait_until_idle()                                  # a later task still reports back
+        self.assertEqual(self.window.status.cget('text'), 'Hotovo.')
 
     def test_czech_by_default_and_choices_are_the_complete_downloads(self):
         labels = list(self.window.source_box['values'])
@@ -170,12 +193,7 @@ class WindowTests(unittest.TestCase):
         self.window.source_chosen()
         with patch.object(app.messagebox, 'askyesno', return_value=False):
             self.window.create_excel()
-            for _ in range(200):               # Wait for the worker thread, pumping the window.
-                self.window.pump()
-                self.root.update()
-                if not self.window.busy:
-                    break
-                time.sleep(0.05)
+            self.wait_until_idle()
         workbook = app.newest_workbook(self.data)
         self.assertIsNotNone(workbook)
         self.assertEqual(workbook.suffix, '.xlsx')
@@ -187,12 +205,12 @@ class WindowTests(unittest.TestCase):
         self.assertIn(workbook.name, self.window.workbook_info.cget('text'))
 
     def wait_until_idle(self):
-        for _ in range(200):               # Wait for the worker thread, pumping the window.
-            self.window.pump()
+        """Let the window's own timer collect the worker thread's result."""
+        for _ in range(600):
             self.root.update()
-            if not self.window.busy:
+            if not self.window.busy and not self.window.worker.is_alive() and self.window.messages.empty():
                 return
-            time.sleep(0.05)
+            time.sleep(0.02)
         self.fail('the task did not finish')
 
     def test_template_can_be_chosen_and_is_remembered(self):

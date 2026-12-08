@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import excel_addin  # noqa: E402  (the repo root must be on the path first)
+import update_workbook  # noqa: E402
 
 TEMPLATE = ROOT / 'excel' / 'Kalkulace.xlsx'
 KIT = ROOT / 'addin' / 'kit'
@@ -83,25 +84,39 @@ def produkty_cells(workbook: Path):
 
 
 def check_sample_only(workbook: Path):
-    """The public kit may only hold the sample products: every produkty row must be one of
-    excel/sample_products.csv, with the same code, name and price."""
-    with SAMPLE_CSV.open(encoding='utf-8-sig', newline='') as f:
-        rows = list(csv.reader(f))[1:]
-    norm = lambda s: re.sub(r'\s+', '', str(s)).replace(',', '.')
-    allowed = {(norm(r[3]), r[4].strip(), norm(r[8])) for r in rows}
-    cells = produkty_cells(workbook)
-    for row in sorted({r for r, _ in cells if r > 1}):
-        code, name, price = cells.get((row, 'D'), ''), cells.get((row, 'E'), ''), cells.get((row, 'I'), '')
-        if not (code or name or price):
-            continue
-        try:
-            price = norm(f'{float(norm(price)):.2f}')
+    """The public kit (and the public repository) may only hold the sample products.
+
+    produkty must be exactly what update_workbook.py writes from
+    excel/sample_products.csv: the same rows, every column A to M (discounts and
+    net prices included), and nothing else beside or below them.
+    """
+    expected, _ = update_workbook.catalog_rows(update_workbook.read_combined_csv(SAMPLE_CSV))
+    cells = {key: value.strip() for key, value in produkty_cells(workbook).items() if value.strip()}
+    width = update_workbook.CATALOG_COLUMNS
+
+    def same(found, wanted):
+        if found == wanted.strip():
+            return True
+        try:   # Excel may store 20 where the CSV says "20".
+            return float(found) == float(wanted)
         except ValueError:
-            price = norm(price)
-        if (norm(code), name.strip(), price) not in allowed:
-            raise SystemExit(f'{workbook}: produkty row {row} ({code} {name!r}) is not one of the sample products in '
-                             f'{SAMPLE_CSV.name}. The public kit must only have sample data; reset the template '
-                             'with make_template.py before publishing.')
+            return False
+
+    def refuse(why):
+        raise SystemExit(f'{workbook}: {why} The public kit must only have the sample products from '
+                         f'{SAMPLE_CSV.name}; reset the template with make_template.py before publishing.')
+
+    for (row, column), value in sorted(cells.items()):
+        index = update_workbook.column_index(column)
+        if row == 1 or (index > width and row <= 3):
+            continue                                   # the headings, and the status cells in O1:P3
+        if index > width or row > len(expected) + 1:
+            refuse(f'produkty {column}{row} holds {value!r}, outside the sample products.')
+    for number, wanted in enumerate(expected, 2):
+        for index, value in enumerate(wanted, 1):
+            column = update_workbook.excel_column(index)
+            if not same(cells.get((number, column), ''), value):
+                refuse(f'produkty {column}{number} is {cells.get((number, column), "")!r}, not the sample value {value.strip()!r}.')
 
 
 def test_workbook(template: Path, manifest: str) -> bytes:
