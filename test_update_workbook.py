@@ -143,6 +143,29 @@ class UpdateWorkbookTests(unittest.TestCase):
             app.update_workbook(self.template, self.csv, output)
         self.assertFalse(output.exists())
 
+    def test_a_save_that_fails_midway_leaves_no_workbook(self):
+        self.write_csv([self.row('Category 2', '1', 'A')])
+        output = self.folder / 'out.xlsx'
+
+        def disk_full(source, target, *args):
+            target.write(source.read(100))
+            raise OSError('No space left on device')
+
+        with patch.object(app.shutil, 'copyfileobj', disk_full), self.assertRaises(OSError):
+            app.update_workbook(self.template, self.csv, output)
+        self.assertEqual([p.name for p in self.folder.iterdir() if 'out' in p.name], [])   # nothing, hidden or not
+        app.update_workbook(self.template, self.csv, output)                                # and it works afterwards
+        self.assertTrue(output.is_file())
+
+    def test_recalculation_flag_goes_where_the_format_wants_it(self):
+        plain = '<workbook><sheets/></workbook>'
+        self.assertEqual(app.recalculate_on_open(plain), '<workbook><sheets/><calcPr fullCalcOnLoad="1"/></workbook>')
+        with_ext = '<workbook><sheets/><definedNames/><extLst><ext/></extLst></workbook>'
+        self.assertEqual(app.recalculate_on_open(with_ext),
+                         '<workbook><sheets/><definedNames/><calcPr fullCalcOnLoad="1"/><extLst><ext/></extLst></workbook>')
+        existing = '<workbook><calcPr calcId="1" fullCalcOnLoad="0"/><extLst/></workbook>'
+        self.assertEqual(app.recalculate_on_open(existing), '<workbook><calcPr fullCalcOnLoad="1" calcId="1"/><extLst/></workbook>')
+
     def test_never_overwrites_output(self):
         self.write_csv([self.row('Category 2', '1', 'A')])
         output = self.folder / 'out.xlsx'
@@ -302,7 +325,8 @@ class ShippedTemplateTests(unittest.TestCase):
                     target.writestr(item, data)
             with self.assertRaises(SystemExit, msg=cell) as refused:
                 self.kit.check_sample_only(tampered)
-            self.assertNotIn(value.strip(), str(refused.exception))      # public logs: the place, not the value
+            message = str(refused.exception).split('.xlsx: ', 1)[1]     # after the file's (random) path
+            self.assertNotIn(value.strip(), message)                    # public logs: the place, not the value
 
     def test_hidden_leftovers_are_caught(self):
         folder = Path(tempfile.mkdtemp())
@@ -408,15 +432,23 @@ class TemplateTests(unittest.TestCase):
                                   '<c r="C4"><f t="shared" si="1"/></c><c r="D4" t="str"><f>A4</f></c>'
                                   '<c r="E4"><f t="shared" ref="E4:E9" si="2">D4*2</f></c></row>')
 
-    def test_filled_workbook_is_rejected_as_template(self):
+    def test_a_filled_workbook_works_as_a_template_and_its_old_price_list_is_left_out(self):
         folder = Path(tempfile.mkdtemp())
-        filled, source = folder / 'filled.xlsm', folder / 'combined.csv'
+        filled, source, output = folder / 'filled.xlsm', folder / 'combined.csv', folder / 'out.xlsx'
         make_filled_workbook(filled)
         with source.open('w', encoding='utf-8-sig', newline='') as handle:
-            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', *['1'] * 12]])
-        with patch.object(app, 'TEMPLATE_MAX_PRODUCTS', 0), \
-             self.assertRaisesRegex(RuntimeError, 'looks like a filled workbook'):
-            app.update_workbook(filled, source, folder / 'out.xlsx')
+            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', '1', 'G', '5', 'Real', *[''] * 8]])
+        count = app.update_workbook(filled, source, output)[0]
+        self.assertEqual(count, 1)
+        with ZipFile(output) as book:
+            catalog = cells(book, 'xl/worksheets/sheet1.xml')
+            settings = cells(book, 'xl/worksheets/sheet2.xml')
+            strings = app.shared_strings(book)
+        self.assertEqual(catalog['E2'], 'Real')
+        self.assertNotIn('Old product', catalog.values())
+        self.assertEqual(strings, ['Vše', 'Kept elsewhere'])              # the old product's text is gone...
+        self.assertEqual((settings['A2'], settings['B4']), ('Vše', 'Kept elsewhere'))   # ...other sheets still read theirs
+        self.assertEqual((catalog['O2'], catalog['P3'], catalog['P1']), ('Status', '7', 'formula'))
 
 
 if __name__ == '__main__':

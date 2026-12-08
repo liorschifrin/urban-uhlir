@@ -8,6 +8,7 @@ validation and other sheets are copied unchanged. The copy is always a plain
 """
 import argparse
 import csv
+import os
 import posixpath
 import re
 import shutil
@@ -30,9 +31,6 @@ CATEGORY_LIST_FIRST_ROW = 3   # nastavení!A2 holds "Vše"; real categories star
 CATEGORY_LIST_LAST_ROW = 60   # The kalkulace dropdown reads nastavení!A2:A60.
 CATALOG_COLUMNS = 13          # produkty A..M: Kategorie + the first 12 CSV columns.
 CODE_COLUMN, NAME_COLUMN = 4, 5  # produkty D (Cislo_zbozi2) and E (Nazev_sortimentu).
-# Templates hold a few sample products so the search panel can be tried in them.
-# More than this means a filled workbook, which must not be used as a template.
-TEMPLATE_MAX_PRODUCTS = 200
 # The CSV's Category labels written into produkty column A. Unlisted labels are kept as-is.
 CATEGORY_NAMES = {
     'Category 2': 'Kování a doplňkový materiál',
@@ -176,26 +174,17 @@ def replace_catalog(xml, strings, csv_headers, data):
                            f'{csv_headers[1:CATALOG_COLUMNS]} vs {headers[1:]}')
 
     # Template styles per column, and cells to the right of the data (O2, P2, ...).
-    # Existing product rows (the template's sample data) are replaced.
-    styles, extras, product_rows = {}, {}, set()
+    # Existing product rows (sample data, or a whole earlier price list) are replaced.
+    styles, extras = {}, {}
     for row in rows:
         number = row_number(row)
         for cell in row_cells(row) if number > 1 else ():
             column = column_index(re.search(r'\br="([A-Z]+)', cell)[1])
             if column > CATALOG_COLUMNS:
                 extras.setdefault(number, []).append(cell)
-            else:
-                if re.search(r'<v>|<is>', cell):
-                    product_rows.add(number)
-                if number != 2:
-                    continue
+            elif number == 2:
                 style = re.search(r'\ss="\d+"', cell)
                 styles[column] = style[0] if style else ''
-    if len(product_rows) > TEMPLATE_MAX_PRODUCTS:
-        raise RuntimeError(f'The template\'s {CATALOG_SHEET} tab has {len(product_rows):,} products, so it looks '
-                           'like a filled workbook rather than a template. Use a template from excel/, or '
-                           'make one with make_template.py.')
-
     out = [header]
     last = max([len(data) + 1, *extras])
     for number in range(2, last + 1):
@@ -246,12 +235,66 @@ def add_categories(xml, strings, categories):
     return before + '<sheetData>' + ''.join(rows) + '</sheetData>' + after, missing
 
 
+SHARED_CELL = re.compile(r'(<c\b[^>]*\bt="s"[^>]*>(?:(?!</c>).)*?<v>)(\d+)(</v>)', re.S)
+
+
+def prune_shared_strings(parts):
+    """Drop shared strings no worksheet uses and renumber the cells that remain.
+
+    parts maps file names to XML text and must hold every worksheet and
+    xl/sharedStrings.xml; it is changed in place. Returns how many were dropped.
+    """
+    used = sorted({int(m[2]) for name, xml in parts.items() if name.startswith('xl/worksheets/')
+                   for m in SHARED_CELL.finditer(xml)})
+    new_index = {old: new for new, old in enumerate(used)}
+    for name, xml in parts.items():
+        if name.startswith('xl/worksheets/'):
+            parts[name] = SHARED_CELL.sub(lambda m: f'{m[1]}{new_index[int(m[2])]}{m[3]}', xml)
+    table = parts['xl/sharedStrings.xml']
+    start = table.index('>', table.index('<sst')) + 1
+    items = re.findall(r'<si\b[^>]*?(?:/>|>.*?</si>)', table, re.S)
+    header = re.sub(r'\s(?:count|uniqueCount)="\d+"', '', table[:start])
+    header = header.replace('<sst', f'<sst count="{len(used)}" uniqueCount="{len(used)}"', 1)
+    parts['xl/sharedStrings.xml'] = header + ''.join(items[i] for i in used) + '</sst>'
+    return len(items) - len(used)
+
+
 def recalculate_on_open(xml):
     """Ask Excel to recalculate every formula when the copy is first opened."""
     if re.search(r'<calcPr\b', xml):
         xml = re.sub(r'\sfullCalcOnLoad="[^"]*"', '', xml)
         return re.sub(r'<calcPr\b', '<calcPr fullCalcOnLoad="1"', xml, count=1)
-    return xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>')
+    # A workbook without the element: it belongs before these, in the order the format prescribes.
+    later = re.search(r'<(?:oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|'
+                      r'fileRecoveryPr|webPublishObjects|extLst)\b|</workbook>', xml)
+    return xml[:later.start()] + '<calcPr fullCalcOnLoad="1"/>' + xml[later.start():]
+
+
+def publish(staged, destination):
+    """Give a finished file its final name without ever replacing an existing file.
+
+    staged must be in destination's folder. Raises FileExistsError when the name is
+    taken, leaving that file alone; the staged file is removed in every case.
+    """
+    try:
+        if os.name == 'nt':
+            os.rename(staged, destination)          # On Windows this refuses to replace a file.
+            return
+        try:
+            os.link(staged, destination)            # Refuses too.
+        except FileExistsError:
+            raise
+        except OSError:                             # A disk without hard links: create the name, then fill it.
+            with destination.open('xb') as target:
+                try:
+                    with staged.open('rb') as source:
+                        shutil.copyfileobj(source, target)
+                except BaseException:
+                    target.close()
+                    destination.unlink(missing_ok=True)
+                    raise
+    finally:
+        Path(staged).unlink(missing_ok=True)
 
 
 def update_workbook(template, csv_path, destination, progress=None, panel=True):
@@ -281,6 +324,16 @@ def update_workbook(template, csv_path, destination, progress=None, panel=True):
         }
         changed[list_part], added = add_categories(original.read(list_part).decode('utf-8'),
                                                    strings, categories)
+        # A template that held a price list of its own (any workbook can be a template) would
+        # carry all of that list's texts along, unused: leave them out of the copy.
+        old_catalog = original.read(catalog_part).decode('utf-8')
+        if ('xl/sharedStrings.xml' in original.namelist()
+                and len(SHARED_CELL.findall(old_catalog)) > len(SHARED_CELL.findall(changed[catalog_part]))):
+            progress(0.5, 'Tidying up')
+            parts = {name: changed.get(name) or original.read(name).decode('utf-8') for name in original.namelist()
+                     if (name.startswith('xl/worksheets/') and name.endswith('.xml')) or name == 'xl/sharedStrings.xml'}
+            prune_shared_strings(parts)
+            changed.update(parts)
         for xml in changed.values():
             ET.fromstring(xml)  # Catch malformed XML before saving the copy.
 
@@ -299,8 +352,18 @@ def update_workbook(template, csv_path, destination, progress=None, panel=True):
                 for name, part in (excel_addin.panel_parts() if panel else {}).items():
                     updated.writestr(name, part)
             staged.seek(0)
-            with destination.open('xb') as handle:
-                shutil.copyfileobj(staged, handle)
+            # Written in full under a hidden name next to the destination, and only then given
+            # its name: a disk that fills up never leaves half a workbook behind.
+            if destination.exists():
+                raise FileExistsError(str(destination))
+            hidden = destination.with_name(f'.{destination.name}.{os.getpid()}.tmp')
+            try:
+                with hidden.open('wb') as handle:
+                    shutil.copyfileobj(staged, handle)
+            except BaseException:
+                hidden.unlink(missing_ok=True)
+                raise
+            publish(hidden, destination)
     return len(data), len(rows) - 1 - len(data), categories, added
 
 

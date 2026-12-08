@@ -1,4 +1,4 @@
-# Builds the desktop app for Mac and Windows. Download the results from the
+# Builds the desktop app for Mac (Apple Silicon and Intel) and Windows. Download the results from the
 # run's "Artifacts" section. Pushing a tag like v1.0 also attaches them to a release.
 name: Build app
 
@@ -17,8 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-latest            # Apple Silicon (M1 and newer)
             artifact: Demos-Katalog-mac
+          - os: macos-15-intel          # Intel Macs
+            artifact: Demos-Katalog-mac-intel
           - os: windows-latest
             artifact: Demos-Katalog-windows
     runs-on: ${{ matrix.os }}

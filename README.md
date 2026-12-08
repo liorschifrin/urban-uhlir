@@ -72,6 +72,8 @@ Where the app keeps things:
 | Created workbooks | `output/` | `Documents/Urban Uhlir/output` |
 | Login (`.env`), language and chosen template (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
 
+"Documents" here is the `Documents` folder in the user's home folder. On a Windows PC where OneDrive or the company redirects Documents, that is a different folder from the one Explorer shows; the app's **Show in folder** and Advanced → Open the data folder always lead to the right one.
+
 The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates replace the user's same-named ones once. A template replaced this way is first moved to `Templates/Previous versions`, so nothing is lost. If a template can't be replaced (on Windows, when it is open in Excel), it stays as it is, the app says so, and the update is tried again at the next start. Templates the user added are never touched. Advanced → Restore the original templates does the same on request.
 
 On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
@@ -100,11 +102,11 @@ Excel only looks for add-ins when it starts, so it must be quit and reopened onc
 
 ### Packaged app
 
-The **Build app** GitHub Action builds the app for both systems on every pull request, and on request: **Actions** tab → **Build app** → **Run workflow**. When it finishes, download `Demos-Katalog-mac` or `Demos-Katalog-windows` from the run's **Artifacts** section. Each zip holds the app and the user instructions from `handover/`. Pushing a tag such as `v2.0` also attaches both zips to a GitHub release.
+The **Build app** GitHub Action builds the app for both systems on every pull request, and on request: **Actions** tab → **Build app** → **Run workflow**. When it finishes, download `Demos-Katalog-mac` (Apple Silicon), `Demos-Katalog-mac-intel` (Intel Macs) or `Demos-Katalog-windows` from the run's **Artifacts** section. Each zip holds the app and the user instructions from `handover/`. Pushing a tag such as `v2.0` also attaches both zips to a GitHub release.
 
 To build locally instead: `python build_app.py` (output in `dist/`). It only builds for the system you run it on. [PyInstaller](https://pyinstaller.org) bundles Python, the scripts, their packages, the template and the add-in's manifest into one app; users don't need Python.
 
-**Making a release** (after merging the changes into `main`): on GitHub open **Releases** → **Draft a new release** → **Choose a tag**, type a new version such as `v2.1` and pick **Create new tag**, keep *Target* as `main`, add a title and notes, and click **Publish release**. Publishing the tag starts **Build app**, which attaches `Demos-Katalog-mac.zip` and `Demos-Katalog-windows.zip` to the release about five minutes later. Share the release page link.
+**Making a release** (after merging the changes into `main`): on GitHub open **Releases** → **Draft a new release** → **Choose a tag**, type a new version such as `v2.1` and pick **Create new tag**, keep *Target* as `main`, add a title and notes, and click **Publish release**. Publishing the tag starts **Build app**, which attaches `Demos-Katalog-mac.zip`, `Demos-Katalog-mac-intel.zip` and `Demos-Katalog-windows.zip` to the release about five minutes later. Share the release page link.
 
 The app is not code-signed, so the first launch needs one extra step:
 
@@ -113,11 +115,11 @@ The app is not code-signed, so the first launch needs one extra step:
 
 ## Templates
 
-A template is a kalkulace workbook with its formulas and **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces all of them with the real price list. The app ships with `Kalkulace.xlsx` (empty order lines) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items already named in the order lines, to be matched to products with the search panel), and lists every `.xlsx` in the templates folder under **Template**; the choice is remembered.
+A template is a kalkulace workbook with its formulas. The shipped ones hold **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces whatever products the template holds with the real price list. The app ships with `Kalkulace.xlsx` (empty order lines) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items already named in the order lines, to be matched to products with the search panel), and lists every `.xlsx` in the templates folder under **Template**; the choice is remembered.
 
 - **To change the layout or formulas:** Advanced → Open the selected template in Excel, edit and save it. Keep the tab names `produkty` and `nastavení`, the `produkty` column headings, and the **kód** and **popis** headings on `kalkulace` (see "How the search finds its data").
 - **To add a template:** **Add…** next to the template list, then pick any kalkulace workbook (`.xlsx`, or an old `.xlsm`). The app keeps a copy in the templates folder with its price list replaced by the sample products, without macros and without the results Excel stored for formulas (Excel works them out again on opening), so a filled workbook can be used; the original file is not changed. Everything else in it (layout, formulas, anything already typed into `kalkulace`) is kept. From the terminal: `python make_template.py "filled.xlsx" "excel/New name.xlsx"`.
-- A workbook copied into the templates folder by hand is listed too. One with more than 200 products is refused when creating a workbook, so a filled workbook can't be used by mistake; add it with **Add…** instead.
+- A workbook copied into the templates folder by hand is listed too, and is used as it is. It may even hold a whole price list: creating a workbook only ever copies the template, replaces the price list in the copy, and leaves the old list's texts out of it.
 - Created workbooks are named after their template: `<template name> <date time>.xlsx`.
 
 ## From the terminal
@@ -220,7 +222,7 @@ The panel is just static files, so any https host works and users only receive t
 
 - Panel: https://liorschifrin.github.io/urban-uhlir/taskpane.html
 - Manifest: https://liorschifrin.github.io/urban-uhlir/manifest.xml
-- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`. It is a way to try the panel without the app. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`. The page must only ever hold sample products: the builder refuses a template whose `produkty` tab differs in any cell from what `sample_products.csv` gives, or that holds stored formula results or unused text (so: make templates with `make_template.py`, not by saving in Excel), and a test checks every template in `excel/` the same way, since the repository is public too.
+- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`. It is a way to try the panel without the app. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`. The page must only ever hold sample products: the builder refuses a template whose `produkty` tab differs in any cell from what `sample_products.csv` gives, or that holds stored formula results or unused text (so: make templates with `make_template.py`, not by saving in Excel). The check cannot see everything: text or prices typed elsewhere in a workbook are the template's own content and pass. **A person has to look through a workbook before it is committed as a template**; never make a public template from a real quote, and a test checks every template in `excel/` the same way, since the repository is public too.
 
 Changes to the panel reach users when the hosted files change (Excel may cache the panel until it is restarted). Users need an internet connection for the panel. Publishing needs **Settings → Pages → Source: GitHub Actions** once; **Actions → Publish add-in → Run workflow** publishes by hand.
 

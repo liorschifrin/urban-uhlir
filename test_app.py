@@ -61,6 +61,33 @@ class AppHelperTests(unittest.TestCase):
         (empty / 'combined.csv').unlink()
         self.assertFalse(app.find_runs(self.root)[0].complete)
 
+    def test_a_download_without_any_products_is_not_complete(self):
+        make_run(self.root, '20261020T100000000000Z', rows=0)             # Démos answered with headings only
+        self.assertFalse(app.find_runs(self.root)[0].complete)
+
+    def test_damaged_files_do_not_stop_the_app(self):
+        run = make_run(self.root, '20261001T100000000000Z')
+        (run / 'report.json').write_text('[]', encoding='utf-8')          # valid JSON, wrong shape
+        self.assertEqual(app.find_runs(self.root), [])
+        settings, env = self.root / 'settings.json', self.root / '.env'
+        with patch.object(app, 'SETTINGS_FILE', settings), patch.object(app, 'ENV_FILE', env), \
+             patch.dict('os.environ', {}, clear=True):
+            for content in ('[]', '"text"', '{"language": ', ''):
+                settings.write_text(content, encoding='utf-8')
+                self.assertEqual(app.load_settings(), {}, content)
+            app.save_settings(language='en')                              # and it can be written again
+            self.assertEqual(app.load_settings(), {'language': 'en'})
+            env.write_bytes(b'DEMOS_USERNAME=\xff\xfe\n')
+            self.assertEqual(app.read_login(), ('', ''))
+            env.unlink()
+            app.save_login('user', 'pa${HOME}ss')                         # read back exactly as typed
+            self.assertEqual(app.read_login(), ('user', 'pa${HOME}ss'))
+        (self.root / download_categories.TOO_BIG_FILENAME).write_text('{"2": ', encoding='utf-8')   # cut short
+        self.assertEqual(download_categories.load_too_big(self.root), {})
+        download_categories.save_too_big(self.root, {'2': {'name': 'Big', 'server_failures': 1}})
+        self.assertEqual(download_categories.load_too_big(self.root), {'2': {'name': 'Big', 'server_failures': 1}})
+        self.assertEqual([p.name for p in self.root.glob('.*.tmp')], [])
+
     def test_reparsed_csv_is_preferred(self):
         make_run(self.root, '20261001T100000000000Z', rows=5, reparsed=True)
         run = app.find_runs(self.root)[0]
@@ -119,8 +146,23 @@ class AppHelperTests(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in app.list_templates()), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME])
                 self.assertFalse(list(app.TEMPLATES.glob(app.STAGED_PREFIX + '*')))
                 self.assertEqual(app.load_settings()['templates_version'], app.TEMPLATES_VERSION - 1)
+
+            def fails_at_the_last_step(source, target):         # the old file moved away, the new one cannot arrive
+                if Path(source).name.startswith(app.STAGED_PREFIX) and Path(target) == installed:
+                    raise OSError('disk error')
+                rename(source, target)
+
+            with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1), \
+                 patch.object(app.os, 'rename', fails_at_the_last_step):
+                self.assertEqual(app.install_templates(), [app.TEMPLATE_NAME])
+                self.assertEqual(installed.read_bytes(), b'open in Excel')        # put back: never no template
+                self.assertFalse(list(app.TEMPLATES.glob(app.STAGED_PREFIX + '*')))
+            other = app.TEMPLATES / f'{app.STAGED_PREFIX}999-Kalkulace.xlsx'      # another window's, in use now
+            other.write_bytes(b'x')
             with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1):
                 self.assertEqual(app.install_templates(), [])    # Excel closed: the next start finishes the update
+                self.assertTrue(other.exists())                  # ...without touching the other window's file
+                other.unlink()
                 self.assertEqual(installed.read_bytes(), original)
                 self.assertEqual(app.load_settings()['templates_version'], app.TEMPLATES_VERSION)
 
@@ -151,8 +193,6 @@ class AppHelperTests(unittest.TestCase):
     def test_known_errors_are_explained(self):
         self.assertEqual(app.error_key(RuntimeError('Login was not confirmed. Check credentials.')), 'e_login')
         self.assertEqual(app.error_key(ConnectionError('no route')), 'e_network')
-        self.assertEqual(app.error_key(RuntimeError("it looks like a filled workbook rather than a template")),
-                         'e_template_filled')
         self.assertIsNone(app.error_key(ValueError('something else')))
 
 
@@ -295,9 +335,8 @@ class WindowTests(unittest.TestCase):
         with csv.open('w', encoding='utf-8-sig', newline='') as handle:
             csv_module.writer(handle).writerows(
                 [header, *([*first[:3], str(100000 + n), f'Produkt {n}', *first[5:]] for n in range(250))])
-        with patch.object(app.update_workbook, 'TEMPLATE_MAX_PRODUCTS', 10 ** 6):
-            app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
-        self.assertEqual(app.check_template(filled), 250)                  # too many products for a template
+        app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
+        self.assertEqual(app.check_template(filled), 250)
         with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
             self.window.add_template()
             self.wait_until_idle()
