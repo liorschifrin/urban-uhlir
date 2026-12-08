@@ -143,6 +143,29 @@ class UpdateWorkbookTests(unittest.TestCase):
             app.update_workbook(self.template, self.csv, output)
         self.assertFalse(output.exists())
 
+    def test_a_save_that_fails_midway_leaves_no_workbook(self):
+        self.write_csv([self.row('Category 2', '1', 'A')])
+        output = self.folder / 'out.xlsx'
+
+        def disk_full(source, target, *args):
+            target.write(source.read(100))
+            raise OSError('No space left on device')
+
+        with patch.object(app.shutil, 'copyfileobj', disk_full), self.assertRaises(OSError):
+            app.update_workbook(self.template, self.csv, output)
+        self.assertEqual([p.name for p in self.folder.iterdir() if 'out' in p.name], [])   # nothing, hidden or not
+        app.update_workbook(self.template, self.csv, output)                                # and it works afterwards
+        self.assertTrue(output.is_file())
+
+    def test_recalculation_flag_goes_where_the_format_wants_it(self):
+        plain = '<workbook><sheets/></workbook>'
+        self.assertEqual(app.recalculate_on_open(plain), '<workbook><sheets/><calcPr fullCalcOnLoad="1"/></workbook>')
+        with_ext = '<workbook><sheets/><definedNames/><extLst><ext/></extLst></workbook>'
+        self.assertEqual(app.recalculate_on_open(with_ext),
+                         '<workbook><sheets/><definedNames/><calcPr fullCalcOnLoad="1"/><extLst><ext/></extLst></workbook>')
+        existing = '<workbook><calcPr calcId="1" fullCalcOnLoad="0"/><extLst/></workbook>'
+        self.assertEqual(app.recalculate_on_open(existing), '<workbook><calcPr fullCalcOnLoad="1" calcId="1"/><extLst/></workbook>')
+
     def test_never_overwrites_output(self):
         self.write_csv([self.row('Category 2', '1', 'A')])
         output = self.folder / 'out.xlsx'

@@ -8,6 +8,7 @@ validation and other sheets are copied unchanged. The copy is always a plain
 """
 import argparse
 import csv
+import os
 import posixpath
 import re
 import shutil
@@ -263,7 +264,37 @@ def recalculate_on_open(xml):
     if re.search(r'<calcPr\b', xml):
         xml = re.sub(r'\sfullCalcOnLoad="[^"]*"', '', xml)
         return re.sub(r'<calcPr\b', '<calcPr fullCalcOnLoad="1"', xml, count=1)
-    return xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>')
+    # A workbook without the element: it belongs before these, in the order the format prescribes.
+    later = re.search(r'<(?:oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|'
+                      r'fileRecoveryPr|webPublishObjects|extLst)\b|</workbook>', xml)
+    return xml[:later.start()] + '<calcPr fullCalcOnLoad="1"/>' + xml[later.start():]
+
+
+def publish(staged, destination):
+    """Give a finished file its final name without ever replacing an existing file.
+
+    staged must be in destination's folder. Raises FileExistsError when the name is
+    taken, leaving that file alone; the staged file is removed in every case.
+    """
+    try:
+        if os.name == 'nt':
+            os.rename(staged, destination)          # On Windows this refuses to replace a file.
+            return
+        try:
+            os.link(staged, destination)            # Refuses too.
+        except FileExistsError:
+            raise
+        except OSError:                             # A disk without hard links: create the name, then fill it.
+            with destination.open('xb') as target:
+                try:
+                    with staged.open('rb') as source:
+                        shutil.copyfileobj(source, target)
+                except BaseException:
+                    target.close()
+                    destination.unlink(missing_ok=True)
+                    raise
+    finally:
+        Path(staged).unlink(missing_ok=True)
 
 
 def update_workbook(template, csv_path, destination, progress=None, panel=True):
@@ -321,8 +352,18 @@ def update_workbook(template, csv_path, destination, progress=None, panel=True):
                 for name, part in (excel_addin.panel_parts() if panel else {}).items():
                     updated.writestr(name, part)
             staged.seek(0)
-            with destination.open('xb') as handle:
-                shutil.copyfileobj(staged, handle)
+            # Written in full under a hidden name next to the destination, and only then given
+            # its name: a disk that fills up never leaves half a workbook behind.
+            if destination.exists():
+                raise FileExistsError(str(destination))
+            hidden = destination.with_name(f'.{destination.name}.{os.getpid()}.tmp')
+            try:
+                with hidden.open('wb') as handle:
+                    shutil.copyfileobj(staged, handle)
+            except BaseException:
+                hidden.unlink(missing_ok=True)
+                raise
+            publish(hidden, destination)
     return len(data), len(rows) - 1 - len(data), categories, added
 
 

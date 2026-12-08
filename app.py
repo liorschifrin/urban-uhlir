@@ -201,6 +201,8 @@ TEXT = {
                            's listy „produkty“ a „nastavení“, jako původní šablona.\n\n{detail}',
                            'This file cannot be used as a template. A template must be an Excel workbook (.xlsx) '
                            'with the tabs “produkty” and “nastavení”, like the original template.\n\n{detail}'),
+    'e_login_save': ('Přihlašovací údaje se nepodařilo uložit do souboru\n{path}',
+                     'The login could not be saved to the file\n{path}'),
     'e_open': ('Soubor se nepodařilo otevřít. Je v tomto počítači nainstalovaný Excel?\n\n{path}',
                'The file could not be opened. Is Excel installed on this computer?\n\n{path}'),
     'e_generic': ('Něco se nepovedlo.\n\n{detail}', 'Something went wrong.\n\n{detail}'),
@@ -248,7 +250,7 @@ class DownloadRun:
     @property
     def complete(self):
         """Finished with products. Some categories may still be missing (see `missing`)."""
-        return self.csv is not None and not self.interrupted
+        return self.csv is not None and not self.interrupted and self.rows > 0
 
 
 def run_time(folder):
@@ -268,6 +270,8 @@ def read_run(folder):
         report = json.loads((folder / 'report.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
+    if not isinstance(report, dict):
+        return None   # A damaged report: treat the run as if it had none.
     csv, rows = folder / download_categories.COMBINED_FILENAME, report.get('combined_rows', 0)
     # Older runs were re-read once with a CSV quoting fix; prefer that file.
     reparsed = folder / 'combined_reparsed.csv'
@@ -336,13 +340,17 @@ def install_templates(replace=False):
     failed = []
     try:
         TEMPLATES.mkdir(parents=True, exist_ok=True)
-        for leftover in TEMPLATES.glob(f'{STAGED_PREFIX}*'):   # From a run that was interrupted.
-            leftover.unlink(missing_ok=True)
+        for leftover in TEMPLATES.glob(f'{STAGED_PREFIX}*'):
+            # Only what an interrupted run left behind long ago: another window of the app,
+            # open right now, may be using its own.
+            if datetime.now().timestamp() - leftover.stat().st_mtime > 3600:
+                leftover.unlink(missing_ok=True)
     except OSError:
         return [template.name for template in BUNDLED_TEMPLATES.glob('*.xlsx')]
     for template in BUNDLED_TEMPLATES.glob('*.xlsx'):
         target = TEMPLATES / template.name
-        staged = TEMPLATES / f'{STAGED_PREFIX}{template.name}'
+        staged = TEMPLATES / f'{STAGED_PREFIX}{os.getpid()}-{template.name}'
+        kept = None
         try:
             if target.exists() and not ((replace or updated) and target.read_bytes() != template.read_bytes()):
                 continue
@@ -355,7 +363,12 @@ def install_templates(replace=False):
                     kept = kept.with_name(f'{kept.stem.split(" (")[0]} ({number}){kept.suffix}')
                     number += 1
                 os.rename(target, kept)               # Fails, changing nothing, while Excel has it open.
-            os.rename(staged, target)
+            try:
+                os.rename(staged, target)
+            except OSError:
+                if kept is not None and not target.exists():
+                    os.rename(kept, target)           # Put the old template back: never leave none.
+                raise
         except OSError as error:
             print(f'Template {template.name} could not be updated: {error}')
             failed.append(template.name)
@@ -370,9 +383,10 @@ def install_templates(replace=False):
 
 def load_settings():
     try:
-        return json.loads(SETTINGS_FILE.read_text(encoding='utf-8'))
+        settings = json.loads(SETTINGS_FILE.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
+    return settings if isinstance(settings, dict) else {}   # A damaged file counts as no settings.
 
 
 def save_settings(**changes):
@@ -386,7 +400,10 @@ def save_settings(**changes):
 
 def read_login():
     """Username and password from .env, falling back to environment variables."""
-    values = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}
+    try:   # interpolate=False: a password may contain ${...} and must be read back as typed.
+        values = dotenv_values(ENV_FILE, interpolate=False) if ENV_FILE.exists() else {}
+    except (OSError, ValueError):   # Unreadable or damaged: the app asks for the login again.
+        values = {}
     return (values.get('DEMOS_USERNAME') or os.environ.get('DEMOS_USERNAME') or '',
             values.get('DEMOS_PASSWORD') or os.environ.get('DEMOS_PASSWORD') or '')
 
@@ -803,9 +820,10 @@ class App(ttk.Frame):
     def update_buttons(self):
         idle = not self.busy
         self.download_button.state(['!disabled'] if idle or self.busy == 'download' else ['disabled'])
-        for widget in (self.build_button, self.source_box, self.template_box, self.template_button,
+        for widget in (self.source_box, self.template_box, self.template_button,
                        self.login_button, self.addin_button):
             widget.state(['!disabled'] if idle else ['disabled'])
+        self.build_button.state(['!disabled'] if idle and self.template.is_file() else ['disabled'])
         for widget in (self.open_button, self.reveal_button):
             widget.state(['!disabled'] if self.workbook else ['disabled'])
         (self.progress_frame.grid if self.busy else self.progress_frame.grid_remove)()
@@ -948,7 +966,12 @@ class App(ttk.Frame):
         dialog = LoginDialog(self.root, self.lang, read_login()[0])
         self.root.wait_window(dialog)
         if dialog.result:
-            save_login(*dialog.result)
+            try:
+                save_login(*dialog.result)
+            except OSError as error:
+                print(f'Could not save the login: {error}')
+                messagebox.showerror(APP_NAME, self.t('e_login_save', path=ENV_FILE), parent=self.root)
+                return None
             self.refresh()
         return dialog.result
 
@@ -1109,18 +1132,10 @@ class App(ttk.Frame):
                 for _ in range(100):                  # Another window may take the name first: try the next one.
                     target = new_template_path(source.name)
                     try:
-                        if os.name == 'nt':
-                            os.rename(staged, target)   # On Windows this refuses to replace a file.
-                        else:
-                            try:
-                                os.link(staged, target)   # Refuses too; the staged name is dropped below.
-                            except FileExistsError:
-                                raise
-                            except OSError:               # A disk without hard links.
-                                os.rename(staged, target)
+                        update_workbook.publish(staged, target)   # Never replaces a file.
                         return target
                     except FileExistsError:
-                        continue
+                        make_template.make_template(source, staged, samples)   # publish() removed the staged copy
                 raise FileExistsError(str(target))
             finally:
                 staged.unlink(missing_ok=True)

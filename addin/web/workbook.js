@@ -99,7 +99,8 @@ export async function loadCatalog(onProgress) {
 // {error: 'noHeader' | 'noOrderRows'}. rows lists the order lines only.
 //
 // A row is an order line when its price cell holds a formula, or a typed number
-// (someone replaced the formula with a price) with formula rows on both sides:
+// (someone replaced the formula with a price; the next cell must still hold its
+// formula) with formula rows on both sides:
 // a typed price on the very first or last row takes that row out of the table.
 // Any other row (empty price cell, or text in it) is a section heading or a
 // spacer: skipped, and more than TABLE_GAP of them in a row end the table, as
@@ -120,7 +121,10 @@ export function findOrderLines(values, formulas) {
     const kind = (row) => {
       const v = row < formulas.length ? formulas[row][priceCol] : '';
       if (isFormula(v)) return 'formula';
-      return isNumber(v) ? 'typed' : 'none';
+      // A typed price only counts on a row that is otherwise built like an order line: the
+      // cell after the price still holds its formula. A dated note (Excel stores a date as a
+      // number) or a stray number beside the table does not make its row writable.
+      return isNumber(v) && isFormula(formulas[row][priceCol + 1]) ? 'typed' : 'none';
     };
     let first = -1;
     for (let row = r + 1; row <= r + 1 + HEADER_GAP && !headerRows.has(row); row++) {

@@ -94,9 +94,9 @@ function sectionedWorkbook() {
   ['Kategorie', 'kód', 'popis', 'ceníková cena'].forEach((h, c) => k.set(31, c, h));   // row 32
   k.set(32, 3, 'Kč');                                                                    // row 33: units
   k.set(33, 2, 'Section A');                                                             // row 34
-  for (let r = 34; r <= 63; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); }       // rows 35-64
+  for (let r = 34; r <= 63; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); k.setFormula(r, 4, '=0.2'); }   // rows 35-64
   k.set(64, 2, 'Section B');                                                             // row 65
-  for (let r = 65; r <= 70; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); }       // rows 66-71
+  for (let r = 65; r <= 70; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); k.setFormula(r, 4, '=0.2'); }   // rows 66-71
   other.select('kalkulace', 0, 0);
   installFakeOffice(other);
   return { other, k };
@@ -132,7 +132,7 @@ test('findOrderLines: the headings with the most order lines under them win', ()
   for (const r of [0, 6]) { values[r] = ['kód', 'popis', 'cena', '']; formulas[r] = [...values[r]]; }
   formulas[1][2] = '=A1';                                    // a small look-alike block above the real table
   for (const r of [7, 8, 9, 11]) formulas[r][2] = '=A1';
-  formulas[10][2] = 150;                                     // a price typed over the formula: still an order line
+  formulas[10][2] = 150; formulas[10][3] = '=B1';            // a price typed over the formula: still an order line
   formulas[12][2] = 'celkem';                                // a label under the table: not one
   const found = wbApi.findOrderLines(values, formulas);
   assert.equal(found.headerRow, 6);
@@ -187,14 +187,18 @@ test('findOrderLines: a second table with its headings in other columns ends the
 });
 
 test('findOrderLines: only an amount counts as a typed price', () => {
-  const rows = (typed) => {
-    const values = [['kód', 'popis', 'cena'], ['', '', ''], ['', '', ''], ['', '', ''], ['', '', '']];
+  const rows = (typed, discount = '=B1') => {
+    const values = [['kód', 'popis', 'cena', 'rabat'], ['', '', '', ''], ['', '', '', ''], ['', '', '', ''], ['', '', '', '']];
     const formulas = values.map((row) => [...row]);
     formulas[1][2] = '=A1'; formulas[2][2] = typed; formulas[3][2] = '=A1';
+    formulas[2][3] = discount;                               // the cell after the price
     return wbApi.findOrderLines(values, formulas).rows;
   };
   for (const price of [150, 0, '150', '1 250,50', '1250.5', '12,90']) assert.deepEqual(rows(price), [1, 2, 3], String(price));
   for (const label of ['2026.12.08', '12 %', 'Kč', 'cena dohodou', '1.2.3', '']) assert.deepEqual(rows(label), [1, 3], label);
+  // A dated note between order lines: Excel hands a date over as a number, but the row has no formulas of its own.
+  assert.deepEqual(rows(46364, ''), [1, 3]);
+  assert.deepEqual(rows(46364, 'dodáno'), [1, 3]);
 });
 
 test('a pick stops when the order tab changed since the pane showed its target', async () => {

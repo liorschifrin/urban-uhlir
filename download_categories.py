@@ -397,13 +397,20 @@ def load_too_big(root):
     """Read the known-too-big list, or learn it from earlier runs' reports on first use."""
     path = Path(root) / TOO_BIG_FILENAME
     if path.exists():
-        return json.loads(path.read_text(encoding='utf-8'))
+        try:
+            known = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(known, dict) and all(isinstance(entry, dict) for entry in known.values()):
+                return known
+        except (OSError, ValueError):
+            pass   # A damaged file (e.g. cut short by a power loss): learn the list again below.
     too_big = {}
     # Run folder names start with a timestamp, so sorting replays them oldest first.
     for report_path in sorted(Path(root).glob(OUTPUT_FOLDER.format(timestamp='*') + '/report.json')):
         try:
             report = json.loads(report_path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
+            continue
+        if not isinstance(report, dict):
             continue
         for attempt in report.get('failed_attempts', []):
             if attempt.get('outcome') == 'server_failure':
@@ -415,8 +422,11 @@ def load_too_big(root):
 
 
 def save_too_big(root, too_big):
+    """Replace the file in one step, so an interrupted save cannot leave half a file."""
     path = Path(root) / TOO_BIG_FILENAME
-    path.write_text(json.dumps(too_big, ensure_ascii=False, indent=2), encoding='utf-8')
+    staged = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    staged.write_text(json.dumps(too_big, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(staged, path)
 
 
 def download_tree(session, tree, folder, timeout, alternative=False, cancel=None, progress=None,

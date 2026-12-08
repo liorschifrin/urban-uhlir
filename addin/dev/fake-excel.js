@@ -132,6 +132,7 @@ export function addOrderTable(sheet, header = 31, count = 50) {
   for (let r = header + 2; r < header + 2 + count; r++) {
     sheet.set(r, 0, 'Vše');
     sheet.setFormula(r, 3, `=IF($AI${r + 1}="","",1)`);
+    sheet.setFormula(r, 4, `=IF($AI${r + 1}="","",0.2)`);
   }
 }
 

@@ -158,7 +158,10 @@ def test_workbook(template: Path, manifest: str) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(template) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
-            data = excel_addin.convert_part(info.filename, src.read(info.filename))
+            data = src.read(info.filename)
+            if info.filename == 'xl/workbook.xml':     # Formulas are worked out when the file is opened.
+                data = update_workbook.recalculate_on_open(data.decode('utf-8')).encode('utf-8')
+            data = excel_addin.convert_part(info.filename, data)
             if data is not None:
                 dst.writestr(info, data)
         for name, data in excel_addin.panel_parts(manifest).items():

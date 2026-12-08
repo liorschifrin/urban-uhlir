@@ -19,6 +19,8 @@ on:
       - 'excel/Kalkulace.xlsx'
       - 'excel/sample_products.csv'
       - 'excel_addin.py'
+      - 'make_template.py'
+      - 'update_workbook.py'
       - '.github/workflows/pages.yml'
 
 permissions:
