@@ -10,11 +10,15 @@
            xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
            xsi:type="TaskPaneApp">
   <Id>91306e96-caa3-4c64-a74a-d2abe528229b</Id>
-  <Version>1.0.2.0</Version>
+  <Version>1.0.3.0</Version>
   <ProviderName>Urban Uhlíř</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
-  <DisplayName DefaultValue="Urban Uhlíř Product Search"/>
-  <Description DefaultValue="Urban Uhlíř's search panel: find products in the Démos price list and insert them into the kalkulace sheet."/>
+  <DisplayName DefaultValue="Urban Uhlíř Product Search">
+    <Override Locale="cs-CZ" Value="Urban Uhlíř – Hledání produktů"/>
+  </DisplayName>
+  <Description DefaultValue="Urban Uhlíř's search panel: find products in the Démos price list and insert them into the kalkulace sheet.">
+    <Override Locale="cs-CZ" Value="Panel Urban Uhlíř: vyhledá produkty v ceníku Démos a vloží je do listu kalkulace."/>
+  </Description>
   <IconUrl DefaultValue="https://localhost:3000/assets/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:3000/assets/icon-64.png"/>
   <SupportUrl DefaultValue="https://github.com/liorschifrin/urban-uhlir"/>
@@ -81,10 +85,14 @@
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="Group.Label" DefaultValue="Urban Uhlíř"/>
-        <bt:String id="Button.Label" DefaultValue="Product Search"/>
+        <bt:String id="Button.Label" DefaultValue="Product Search">
+          <bt:Override Locale="cs-CZ" Value="Hledání produktů"/>
+        </bt:String>
       </bt:ShortStrings>
       <bt:LongStrings>
-        <bt:String id="Button.Tooltip" DefaultValue="Opens Urban Uhlíř's panel for searching the Démos price list and inserting products into kalkulace."/>
+        <bt:String id="Button.Tooltip" DefaultValue="Opens Urban Uhlíř's panel for searching the Démos price list and inserting products into kalkulace.">
+          <bt:Override Locale="cs-CZ" Value="Otevře panel Urban Uhlíř pro hledání v ceníku Démos a vkládání produktů do kalkulace."/>
+        </bt:String>
       </bt:LongStrings>
     </Resources>
   </VersionOverrides>

@@ -16,7 +16,9 @@ on:
       - 'addin/manifest.xml'
       - 'addin/scripts/**'
       - 'addin/kit/**'
-      - 'excel/Example Search Enabled.xlsm'
+      - 'excel/Kalkulace.xlsx'
+      - 'excel/sample_products.csv'
+      - 'excel_addin.py'
       - '.github/workflows/pages.yml'
 
 permissions:

@@ -1,10 +1,14 @@
 """Offline checks for the desktop app's data helpers (no window is opened)."""
 import json
+import re
 import tempfile
 import threading
+import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 try:
     import app
@@ -33,35 +37,26 @@ class AppHelperTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
 
-    def test_runs_are_newest_first_with_problems(self):
+    def test_runs_are_newest_first_and_only_finished_ones_are_complete(self):
         make_run(self.root, '20261001T100000000000Z')
         make_run(self.root, '20261020T100000000000Z', failures=[{}], interrupted=True)
+        make_run(self.root, '20261010T100000000000Z', failures=[{}, {}])
         (self.root / 'Demos_recursive_broken').mkdir()  # No report: ignored.
         runs = app.find_runs(self.root)
-        self.assertEqual([r.when.day for r in runs], [20, 1])
-        self.assertEqual(runs[0].problems, ['the download was stopped before finishing',
-                                            '1 category could not be downloaded'])
-        self.assertEqual(runs[1].problems, [])
-        self.assertEqual(runs[1].downloaded, 2)
+        self.assertEqual([r.when.day for r in runs], [20, 10, 1])
+        self.assertEqual([r.complete for r in runs], [False, True, True])
+        self.assertEqual([r.missing for r in runs], [1, 2, 0])
+        self.assertEqual(runs[2].downloaded, 2)
 
-    def test_stopped_newer_run_does_not_hide_usable_one(self):
-        make_run(self.root, '20261001T100000000000Z')
-        empty = make_run(self.root, '20261020T100000000000Z', interrupted=True)
+    def test_run_without_products_is_not_complete(self):
+        empty = make_run(self.root, '20261020T100000000000Z')
         (empty / 'combined.csv').unlink()
-        runs = app.find_runs(self.root)
-        self.assertIsNone(runs[0].csv)
-        self.assertEqual(next(r for r in runs if r.csv).when.day, 1)
+        self.assertFalse(app.find_runs(self.root)[0].complete)
 
     def test_reparsed_csv_is_preferred(self):
         make_run(self.root, '20261001T100000000000Z', rows=5, reparsed=True)
         run = app.find_runs(self.root)[0]
         self.assertEqual((run.csv.name, run.rows), ('combined_reparsed.csv', 10))
-
-    def test_template_status(self):
-        ok, text = app.template_status(app.TEMPLATES / app.DEFAULT_TEMPLATE_NAME)
-        self.assertTrue(ok, text)
-        self.assertIn('20 sample products, macros included', text)
-        self.assertFalse(app.template_status(self.root / 'missing.xlsm')[0])
 
     def test_login_is_saved_to_env_file(self):
         with patch.object(app, 'ENV_FILE', self.root / 'sub' / '.env'), \
@@ -70,47 +65,39 @@ class AppHelperTests(unittest.TestCase):
             app.save_login('user', 'p@ss "word"')
             self.assertEqual(app.read_login(), ('user', 'p@ss "word"'))
 
+    def test_shipped_template_installed_once_without_overwriting(self):
+        with patch.object(app, 'TEMPLATES', self.root / 'Templates'):
+            installed = app.install_template()
+            self.assertEqual(installed.read_bytes(), (app.BUNDLED_TEMPLATES / app.TEMPLATE_NAME).read_bytes())
+            installed.write_bytes(b'changed by the user')
+            self.assertEqual(app.install_template().read_bytes(), b'changed by the user')
 
-@unittest.skipIf(app is None, 'tkinter is not available')
-class SourceChoiceTests(unittest.TestCase):
-    """The window itself: which download "Create workbook" uses (needs a display)."""
+    def test_every_text_has_both_languages_with_the_same_placeholders(self):
+        for key, (czech, english) in app.TEXT.items():
+            self.assertTrue(czech and english, key)
+            self.assertEqual(sorted(re.findall(r'{(\w+)}', czech)), sorted(re.findall(r'{(\w+)}', english)), key)
+        for key in app.PROGRESS.values():
+            self.assertIn(key, app.TEXT)
 
-    def setUp(self):
-        try:
-            self.root = app.tk.Tk()
-        except app.tk.TclError as error:
-            self.skipTest(f'no display: {error}')
-        self.data = Path(tempfile.mkdtemp())
-        make_run(self.data, '20261001T100000000000Z', rows=100)
-        make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)  # stopped, has products
-        patcher = patch.object(app, 'DATA', self.data)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.addCleanup(self.root.destroy)
-        self.window = app.App(self.root)
+    def test_dates_and_numbers_follow_the_language(self):
+        when = datetime(2026, 11, 8, 9, 5)
+        self.assertEqual(app.friendly_time(when, 'cs'), '8. 11. 2026 09:05')
+        self.assertEqual(app.friendly_time(when, 'en'), '08 Nov 2026, 09:05')
+        self.assertEqual(app.friendly_number(52268, 'cs'), '52\u00a0268')
+        self.assertEqual(app.friendly_number(52268, 'en'), '52,268')
 
-    def test_stopped_download_is_not_the_default(self):
-        csv, description = self.window.source()
-        self.assertIn('20261001', str(csv))
-        self.assertIn('is not used: the download was stopped', self.window.download_warning.cget('text'))
-
-    def test_developer_can_choose_any_download(self):
-        self.window.dev.set(True)
-        self.window.apply_mode()
-        labels = self.window.source_box['values']
-        self.assertTrue(labels[0].startswith('Newest finished download (01 Oct 2026'))
-        stopped = next(i for i, label in enumerate(labels) if 'stopped' in label)
-        self.window.source_box.current(stopped)
-        self.window.choose_source(stopped)
-        self.root.update()
-        self.assertIn('20261020', str(self.window.source()[0]))
-        self.window.choose_source(0)
-        self.assertIn('20261001', str(self.window.source()[0]))
-
+    def test_known_errors_are_explained(self):
+        self.assertEqual(app.error_key(RuntimeError('Login was not confirmed. Check credentials.')), 'e_login')
+        self.assertEqual(app.error_key(ConnectionError('no route')), 'e_network')
+        self.assertEqual(app.error_key(RuntimeError("it looks like a filled workbook rather than a template")),
+                         'e_template_filled')
+        self.assertIsNone(app.error_key(ValueError('something else')))
 
 
 @unittest.skipIf(app is None, 'tkinter is not available')
-class TemplateChoiceTests(unittest.TestCase):
+class WindowTests(unittest.TestCase):
+    """The window itself (needs a display)."""
+
     def setUp(self):
         try:
             self.root = app.tk.Tk()
@@ -118,31 +105,73 @@ class TemplateChoiceTests(unittest.TestCase):
             self.skipTest(f'no display: {error}')
         self.addCleanup(self.root.destroy)
         self.data = Path(tempfile.mkdtemp())
-        self.templates = self.data / 'Templates'
-        for name, value in (('DATA', self.data), ('TEMPLATES', self.templates),
-                            ('SETTINGS_FILE', self.data / 'settings.json')):
+        for name, value in (('DATA', self.data), ('TEMPLATES', self.data / 'Templates'),
+                            ('SETTINGS_FILE', self.data / 'settings.json'), ('ENV_FILE', self.data / '.env')):
             patcher = patch.object(app, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(app, 'addin_installed', lambda: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.old = make_run(self.data, '20261001T100000000000Z', rows=100)
+        self.new = make_run(self.data, '20261015T100000000000Z', rows=52268, failures=[{}])
+        make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)   # stopped: never offered
+        self.window = app.App(self.root)
 
-    def test_shipped_templates_installed_once_without_overwriting(self):
-        app.install_templates()
-        shipped = app.BUNDLED_TEMPLATES / app.DEFAULT_TEMPLATE_NAME
-        installed = self.templates / app.DEFAULT_TEMPLATE_NAME
-        self.assertEqual(installed.read_bytes(), shipped.read_bytes())
-        installed.write_bytes(b'changed by the user')
-        app.install_templates()
-        self.assertEqual(installed.read_bytes(), b'changed by the user')
+    def test_czech_by_default_and_choices_are_the_complete_downloads(self):
+        labels = list(self.window.source_box['values'])
+        self.assertEqual(len(labels), 3)
+        self.assertIn('52\u00a0268 položek (nejnovější) · chybí 1 kategorií', labels[0])
+        self.assertEqual(labels[2], 'Stáhnout nový ceník a použít ho')
+        self.assertEqual(self.window.chosen_run().folder, self.new)
+        self.assertIn('nebylo dokončeno', self.window.download_warning.cget('text'))
 
-    def test_copy_is_selected_and_remembered(self):
-        window = app.App(self.root)
-        self.assertEqual(window.template_name, app.DEFAULT_TEMPLATE_NAME)
-        with patch.object(app.simpledialog, 'askstring', return_value='Kitchen: v2'):
-            window.copy_template()
-        self.assertEqual(window.template_name, 'Kitchen v2.xlsm')  # ":" is not allowed in file names
-        self.assertEqual(list(window.template_box['values']), ['Example Search Enabled.xlsm', 'Kitchen v2.xlsm'])
-        self.assertTrue(app.template_status(window.template)[0])
-        self.assertEqual(app.App(app.tk.Toplevel(self.root)).template_name, 'Kitchen v2.xlsm')
+    def test_language_switch_keeps_the_choice_and_is_remembered(self):
+        self.window.source_box.current(1)
+        self.window.source_chosen()
+        self.window.set_language('en')
+        self.assertEqual(self.window.chosen_run().folder, self.old)
+        self.assertEqual(self.window.build_button.cget('text'), 'Create Excel workbook')
+        self.assertIn('100 items', self.window.source_box.get())
+        self.assertEqual(app.load_settings()['language'], 'en')
+        self.assertEqual(app.App(app.tk.Toplevel(self.root)).lang, 'en')
+
+    def test_new_download_choice_downloads_first(self):
+        self.window.source_box.current(2)
+        self.window.source_chosen()
+        with patch.object(self.window, 'download') as download, patch.object(self.window, 'build_from') as build:
+            self.window.create_excel()
+        download.assert_called_once_with(then=build)
+        build.assert_not_called()
+
+    def test_create_excel_builds_a_macro_free_workbook_that_opens_the_panel(self):
+        sample = (app.BUNDLED_TEMPLATES / 'sample_products.csv').read_bytes()
+        (self.old / 'combined.csv').write_bytes(sample)
+        self.window.source_box.current(1)
+        self.window.source_chosen()
+        with patch.object(app.messagebox, 'askyesno', return_value=False):
+            self.window.create_excel()
+            for _ in range(200):               # Wait for the worker thread, pumping the window.
+                self.window.pump()
+                self.root.update()
+                if not self.window.busy:
+                    break
+                time.sleep(0.05)
+        workbook = app.newest_workbook(self.data)
+        self.assertIsNotNone(workbook)
+        self.assertEqual(workbook.suffix, '.xlsx')
+        with ZipFile(workbook) as book:
+            names = book.namelist()
+        self.assertIn('xl/webextensions/webextension1.xml', names)
+        self.assertFalse(any('vbaProject' in name for name in names))
+        self.assertIn(workbook.name, self.window.status.cget('text'))
+        self.assertIn(workbook.name, self.window.workbook_info.cget('text'))
+
+    def test_details_are_hidden_until_asked_for(self):
+        self.assertFalse(self.window.log_frame.winfo_manager())
+        self.window.toggle_details()
+        self.assertEqual(self.window.log_frame.winfo_manager(), 'grid')
+        self.assertEqual(self.window.details_button.cget('text'), 'Skrýt podrobnosti')
 
 
 class CancelTests(unittest.TestCase):

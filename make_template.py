@@ -4,8 +4,11 @@
 Keeps the produkty headers, column styles and status cells (O1:P3), and the
 nastavení category list. Unused text left behind by the old products is removed
 from the shared string table so the template stays small. The sample products
-(excel/sample_products.csv) let the search macro be tried in the template itself;
+(excel/sample_products.csv) let the search panel be tried on the template;
 update_workbook.py replaces them with the real price list.
+
+The template is a plain .xlsx: macros, any add-in reference saved by Excel, the
+old ProductEntry name and the folder path Excel records are left out.
 """
 import argparse
 import re
@@ -16,6 +19,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import excel_addin
 import update_workbook as wb
 
 SAMPLE_CSV = Path(__file__).resolve().with_name('excel') / 'sample_products.csv'
@@ -64,6 +68,15 @@ def prune_shared_strings(parts):
     return len(items) - len(used)
 
 
+def tidy_workbook_xml(xml):
+    """Drop what a template shouldn't carry: the folder it was saved in and the
+    ProductEntry name the old macro used (the add-in finds the rows by their header)."""
+    xml = re.sub(r'<mc:AlternateContent\b(?:(?!</mc:AlternateContent>).)*?x15ac:absPath.*?</mc:AlternateContent>',
+                 '', xml, flags=re.S)
+    xml = re.sub(r'<definedName\b[^>]*\bname="ProductEntry"[^>]*>.*?</definedName>', '', xml, flags=re.S)
+    return re.sub(r'<definedNames>\s*</definedNames>', '', xml)
+
+
 def make_template(source, destination, sample_csv=SAMPLE_CSV):
     """Write the template to destination; returns (unused strings removed, sample products)."""
     if not sample_csv:
@@ -71,7 +84,7 @@ def make_template(source, destination, sample_csv=SAMPLE_CSV):
     with tempfile.TemporaryDirectory() as folder:
         empty = Path(folder) / ('empty' + Path(destination).suffix)
         removed = empty_copy(source, empty)
-        count = wb.update_workbook(empty, sample_csv, destination)[0]
+        count = wb.update_workbook(empty, sample_csv, destination, panel=False)[0]
     return removed, count
 
 
@@ -83,7 +96,8 @@ def empty_copy(source, destination):
                  if n.startswith('xl/worksheets/sheet') or n == 'xl/sharedStrings.xml'}
         parts[catalog] = clear_catalog(parts[catalog])
         # Cached results such as the product count are stale until Excel recalculates.
-        parts['xl/workbook.xml'] = wb.recalculate_on_open(original.read('xl/workbook.xml').decode('utf-8'))
+        parts['xl/workbook.xml'] = tidy_workbook_xml(
+            wb.recalculate_on_open(original.read('xl/workbook.xml').decode('utf-8')))
         removed = prune_shared_strings(parts) if 'xl/sharedStrings.xml' in parts else 0
         for xml in parts.values():
             ET.fromstring(xml)  # Catch malformed XML before saving the copy.
@@ -93,7 +107,10 @@ def empty_copy(source, destination):
                 updated.comment = original.comment
                 for item in original.infolist():
                     content = parts.get(item.filename)
-                    updated.writestr(item, content.encode('utf-8') if content else original.read(item.filename))
+                    data = excel_addin.convert_part(
+                        item.filename, content.encode('utf-8') if content else original.read(item.filename), False)
+                    if data is not None:
+                        updated.writestr(item, data)
             staged.seek(0)
             with destination.open('xb') as handle:
                 shutil.copyfileobj(staged, handle)

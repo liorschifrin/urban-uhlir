@@ -1,7 +1,7 @@
 // web/workbook.js against the in-memory workbook in dev/fake-excel.js.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFakeOffice, templateWorkbook } from '../dev/fake-excel.js';
+import { installFakeOffice, templateWorkbook, addOrderTable, FakeWorkbook } from '../dev/fake-excel.js';
 import * as wbApi from '../web/workbook.js';
 import { codeCellValue, nameCellValue } from '../web/search.js';
 
@@ -56,9 +56,59 @@ test('target: a row outside the order lines does not count', async () => {
   assert.equal((await wbApi.getTarget()).row, 33);
 });
 
-test('missing ProductEntry name is a clear error', async () => {
-  wb.names.clear();
-  await assert.rejects(wbApi.getTarget(), /ProductEntry/);
+test('order lines are found by the kód | popis header, wherever it is', async () => {
+  const other = new FakeWorkbook();
+  addOrderTable(other.addSheet('kalkulace'), 29, 50);      // the client's layout: header row 30, lines 32-81
+  other.addSheet('produkty');
+  other.select('kalkulace', 0, 0);
+  installFakeOffice(other);
+  const t = await wbApi.getTarget();
+  assert.equal(t.row, 31);
+  assert.equal(t.freeRows, 50);
+  other.select('kalkulace', 81, 2);                        // row 82: just below the last order line
+  assert.equal((await wbApi.getTarget()).fromSelection, false);
+  other.select('kalkulace', 80, 2);                        // row 81: the last one
+  assert.equal((await wbApi.getTarget()).fromSelection, true);
+});
+
+test('a price typed over the formula does not cut the order lines short', async () => {
+  kalk.set(40, 3, 199);                                     // row 41: manual price, no formula
+  kalk.set(41, 3, 250);
+  assert.equal((await wbApi.getTarget()).freeRows, 50);
+  wb.select('kalkulace', 41, 2);
+  assert.equal((await wbApi.getTarget()).fromSelection, true);
+});
+
+test('findOrderLines: accents and case in the header do not matter', () => {
+  const values = [['', '', ''], ['KOD', 'Popis ', 'cena'], ['', '', 'Kč'], ['', '', ''], ['', '', ''], ['', '', 'součet']];
+  const formulas = [['', '', ''], ['KOD', 'Popis ', 'cena'], ['', '', 'Kč'], ['', '', '=A1'], ['', '', '=A2'], ['', '', 'součet']];
+  assert.deepEqual(wbApi.findOrderLines(values, formulas),
+    { headerRow: 1, catCol: -1, codeCol: 0, nameCol: 1, first: 3, last: 4 });
+});
+
+test('missing header or order tab is a clear error', async () => {
+  kalk.set(31, 1, 'číslo');
+  await assert.rejects(wbApi.getTarget(), (e) => e.code === 'noHeader' && e.sheet === 'kalkulace');
+  wb.sheets.delete('kalkulace');
+  await assert.rejects(wbApi.getTarget(), (e) => e.code === 'noOrderSheet');
+});
+
+test('a header without order rows under it is a clear error', async () => {
+  for (let r = 33; r <= 82; r++) kalk.formulaCells.delete(`${r},3`);
+  await assert.rejects(wbApi.getTarget(), (e) => e.code === 'noOrderRows');
+});
+
+test('tab names can be changed and are remembered in the workbook', async () => {
+  const other = templateWorkbook(PRODUCTS, { catalog: 'ceník', order: 'zakázka' });
+  installFakeOffice(other);
+  await assert.rejects(wbApi.loadCatalog(), (e) => e.code === 'noCatalogSheet' && e.sheet === 'produkty');
+  await wbApi.setSheetNames({ catalog: ' ceník ', order: 'zakázka' });
+  assert.deepEqual(wbApi.getSheetNames(), { catalog: 'ceník', order: 'zakázka' });
+  assert.equal((await wbApi.loadCatalog()).length, 3);
+  assert.equal((await wbApi.getTarget()).sheetName, 'zakázka');
+  await wbApi.setSheetNames({ catalog: '', order: 'kalkulace' });   // empty or default: back to the defaults
+  assert.deepEqual(wbApi.getSheetNames(), wbApi.DEFAULT_SHEETS);
+  assert.equal(other.settings.size, 0);
 });
 
 test('one pick writes code to B and name to C, keeps text codes text, moves down', async () => {
@@ -134,6 +184,6 @@ test('after filling the last free row the selection leaves the order lines', asy
   wb.select('kalkulace', 82, 2);
   const res = await wbApi.writeProducts([PRODUCTS[0]], cellValues);
   assert.deepEqual(res, { written: 1, rows: [82] });
-  assert.equal(wb.active.row, 83);                         // below ProductEntry
+  assert.equal(wb.active.row, 83);                         // below the order lines
   assert.equal((await wbApi.getTarget()).row, null);       // "all order rows are filled", no silent replace
 });
