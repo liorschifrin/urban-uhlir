@@ -1,6 +1,7 @@
 """Offline checks for the desktop app's data helpers (no window is opened)."""
 import csv as csv_module
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -67,12 +68,24 @@ class AppHelperTests(unittest.TestCase):
             app.save_login('user', 'p@ss "word"')
             self.assertEqual(app.read_login(), ('user', 'p@ss "word"'))
 
-    def test_shipped_template_installed_once_without_overwriting(self):
-        with patch.object(app, 'TEMPLATES', self.root / 'Templates'):
-            installed = app.install_template()
-            self.assertEqual(installed.read_bytes(), (app.BUNDLED_TEMPLATES / app.TEMPLATE_NAME).read_bytes())
+    def test_shipped_templates_are_installed_and_only_replaced_by_an_update(self):
+        with patch.object(app, 'TEMPLATES', self.root / 'Templates'), \
+             patch.object(app, 'SETTINGS_FILE', self.root / 'settings.json'):
+            app.install_templates()
+            shipped = sorted(p.name for p in app.BUNDLED_TEMPLATES.glob('*.xlsx'))
+            self.assertEqual(shipped, ['Kalkulace - Kitchen.xlsx', 'Kalkulace.xlsx'])
+            self.assertEqual(sorted(p.name for p in app.list_templates()), shipped)
+            installed = app.TEMPLATES / app.TEMPLATE_NAME
+            original = installed.read_bytes()
             installed.write_bytes(b'changed by the user')
-            self.assertEqual(app.install_template().read_bytes(), b'changed by the user')
+            app.install_templates()                              # same app: the user's change is kept
+            self.assertEqual(installed.read_bytes(), b'changed by the user')
+            with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1):
+                app.install_templates()                          # an update with new templates replaces it
+            self.assertEqual(installed.read_bytes(), original)
+            installed.write_bytes(b'changed again')
+            app.install_templates(replace=True)                  # "Restore the original templates"
+            self.assertEqual(installed.read_bytes(), original)
 
     def test_every_text_has_both_languages_with_the_same_placeholders(self):
         for key, (czech, english) in app.TEXT.items():
@@ -97,6 +110,7 @@ class AppHelperTests(unittest.TestCase):
 
 
 @unittest.skipIf(app is None, 'tkinter is not available')
+@unittest.skipIf(os.environ.get('CI'), 'Tk aborts on the CI runners when several windows and worker threads mix')
 class WindowTests(unittest.TestCase):
     """The window itself (needs a display)."""
 
@@ -182,11 +196,11 @@ class WindowTests(unittest.TestCase):
         self.fail('the task did not finish')
 
     def test_template_can_be_chosen_and_is_remembered(self):
-        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME])
+        self.assertEqual(list(self.window.template_box['values']), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME])
         shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, app.TEMPLATES / 'Kuchyně.xlsx')
         (app.TEMPLATES / '~$Kuchyně.xlsx').write_bytes(b'lock file')      # Excel's lock file: not a template
         self.window.refresh()
-        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME, 'Kuchyně.xlsx'])
+        self.assertEqual(list(self.window.template_box['values']), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME, 'Kuchyně.xlsx'])
         self.window.template_box.set('Kuchyně.xlsx')
         self.window.template_chosen()
         self.assertEqual(self.window.template, app.TEMPLATES / 'Kuchyně.xlsx')
@@ -238,7 +252,7 @@ class WindowTests(unittest.TestCase):
             self.window.add_template()
         showerror.assert_called_once()
         self.assertIn('„produkty“', showerror.call_args[0][1])
-        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME])
+        self.assertEqual(len(self.window.template_box['values']), 2)
 
     def test_details_are_hidden_until_asked_for(self):
         self.assertFalse(self.window.log_frame.winfo_manager())

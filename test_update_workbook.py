@@ -181,6 +181,36 @@ class PlainWorkbookTests(unittest.TestCase):
         for name, xml in parts.items():
             ET.fromstring(xml)
 
+    def test_package_files_written_in_other_valid_ways_are_handled(self):
+        # A prefixed namespace, single quotes, explicit end tags and an id that is already taken.
+        types = ("<?xml version='1.0'?><ct:Types xmlns:ct='http://schemas.openxmlformats.org/package/2006/content-types'>"
+                 "<ct:Default Extension='bin' ContentType='application/vnd.ms-office.vbaProject'></ct:Default>"
+                 "<ct:Override PartName='/xl/workbook.xml' "
+                 "ContentType='application/vnd.ms-excel.sheet.macroEnabled.main+xml'></ct:Override></ct:Types>")
+        out = ET.fromstring(excel_addin.convert_part('[Content_Types].xml', types.encode()))
+        kinds = {item.get('PartName'): item.get('ContentType') for item in out}
+        self.assertEqual(kinds['/xl/workbook.xml'], excel_addin.XLSX_MAIN)
+        self.assertNotIn(None, kinds)                                      # the vbaProject default is gone
+        self.assertEqual(len([part for part in kinds if part.startswith('/xl/webextensions/')]), 2)
+
+        rels = ("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+                "<Relationship Id='rId1' Type='http://x/officeDocument' Target='xl/workbook.xml'></Relationship>"
+                "<Relationship Id='rId2' Type='http://x/other' Target='docProps/app.xml'/></Relationships>")
+        out = ET.fromstring(excel_addin.convert_part('_rels/.rels', rels.encode()))
+        ids = [item.get('Id') for item in out]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids[-1], 'rId3')
+        self.assertEqual(out[-1].get('Target'), 'xl/webextensions/taskpanes.xml')
+
+        workbook_rels = ("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+                         "<Relationship Id='rId1' Target='worksheets/sheet1.xml' Type='http://x/worksheet'></Relationship>"
+                         "<Relationship Target='vbaProject.bin' Id='rId9' "
+                         "Type='http://schemas.microsoft.com/office/2006/relationships/vbaProject'></Relationship>"
+                         "</Relationships>")
+        out = ET.fromstring(excel_addin.convert_part('xl/_rels/workbook.xml.rels', workbook_rels.encode()))
+        self.assertEqual([item.get('Target') for item in out], ['worksheets/sheet1.xml'])
+        self.assertIsNone(excel_addin.convert_part('xl/_rels/vbaProject.bin.rels', b'<x/>'))
+
     def test_building_again_from_a_workbook_with_the_panel_does_not_duplicate_it(self):
         first, second = self.folder / 'first.xlsx', self.folder / 'second.xlsx'
         app.update_workbook(self.filled, self.csv, first)

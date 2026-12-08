@@ -4,7 +4,8 @@
 //   - the price list is the tab called "produkty" (columns A, D, E, I, J);
 //   - the order lines are on the tab called "kalkulace": the rows under the
 //     header cells "kód" and "popis" whose price cell (right of popis) holds a
-//     formula.
+//     formula. Rows in between without a price (section headings, spacers) are
+//     not order lines and are never written to.
 // Both tab names can be changed in the pane's settings; they are saved in the workbook.
 /* global Excel, Office */
 
@@ -17,8 +18,8 @@ const COL_PRICE = 8;                          // I  Cena_mj      (J = unit follo
 const CHUNK = 5000;                           // rows per request (Excel on the web limits payloads)
 const SCAN_ROWS = 2000;                       // how much of the order tab is searched for the header
 const SCAN_COLS = 12;
-const HEADER_GAP = 3;                         // rows allowed between the header and the first order line (units row)
-const TABLE_GAP = 2;                          // rows without a price formula tolerated inside the order lines
+const HEADER_GAP = 3;                         // rows allowed between the header and the first order line (units, section heading)
+const TABLE_GAP = 2;                          // rows without a price in a row that the order lines may contain (section heading, spacer)
 
 const isEmpty = (v) => v === null || v === undefined || String(v).trim() === '';
 const plain = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
@@ -91,28 +92,43 @@ export async function loadCatalog(onProgress) {
 
 // ---- order lines ------------------------------------------------------------
 // Where the order lines are, from the top-left block of the order tab (0-based
-// indexes): {headerRow, catCol (-1 = none), codeCol, nameCol, first, last}, or
-// {error: 'noHeader' | 'noOrderRows'}.
+// indexes): {headerRow, catCol (-1 = none), codeCol, nameCol, rows}, or
+// {error: 'noHeader' | 'noOrderRows'}. rows lists the order lines only.
+//
+// A row is an order line when its price cell holds a formula, or a typed price
+// (someone replaced the formula) with formula rows on both sides. A row with an
+// empty price cell is a section heading or a spacer: skipped, and more than
+// TABLE_GAP of them in a row end the table. When the headings appear more than
+// once, the one with the most order lines under it is the order table.
 export function findOrderLines(values, formulas) {
-  let headerRow = -1;
-  let codeCol = -1;
-  for (let r = 0; r < values.length && headerRow < 0; r++) {
-    for (let c = 0; c + 1 < values[r].length; c++) {
-      if (plain(values[r][c]) === 'kod' && plain(values[r][c + 1]) === 'popis') { headerRow = r; codeCol = c; break; }
+  let best = null;
+  let sawHeader = false;
+  for (let r = 0; r < values.length; r++) {
+    for (let c = 0; c + 2 < values[r].length; c++) {
+      if (plain(values[r][c]) !== 'kod' || plain(values[r][c + 1]) !== 'popis') continue;
+      sawHeader = true;
+      const priceCol = c + 2;
+      const kind = (row) => {
+        const v = row < formulas.length ? formulas[row][priceCol] : '';
+        if (isFormula(v)) return 'formula';
+        return isEmpty(v) ? 'none' : 'typed';
+      };
+      let first = -1;
+      for (let row = r + 1; row <= r + 1 + HEADER_GAP; row++) if (kind(row) === 'formula') { first = row; break; }
+      if (first < 0) continue;
+      const rows = [first];
+      for (let row = first + 1, gap = 0; row < formulas.length && gap <= TABLE_GAP; row++) {
+        if (kind(row) === 'none') gap += 1; else { rows.push(row); gap = 0; }
+      }
+      while (kind(rows[rows.length - 1]) !== 'formula') rows.pop();   // a label under the table is not an order line
+      if (!best || rows.length > best.rows.length) {
+        const catCol = c > 0 && plain(values[r][c - 1]) === 'kategorie' ? c - 1 : -1;
+        best = { headerRow: r, catCol, codeCol: c, nameCol: c + 1, rows };
+      }
     }
   }
-  if (headerRow < 0) return { error: 'noHeader' };
-  const priceCol = codeCol + 2;
-  const priced = (r) => r < formulas.length && isFormula(formulas[r][priceCol]);
-  let first = -1;
-  for (let r = headerRow + 1; r <= headerRow + 1 + HEADER_GAP; r++) if (priced(r)) { first = r; break; }
-  if (first < 0) return { error: 'noOrderRows' };
-  let last = first;
-  for (let r = first + 1, gap = 0; r < formulas.length && gap <= TABLE_GAP; r++) {
-    if (priced(r)) { last = r; gap = 0; } else gap += 1;
-  }
-  const catCol = codeCol > 0 && plain(values[headerRow][codeCol - 1]) === 'kategorie' ? codeCol - 1 : -1;
-  return { headerRow, catCol, codeCol, nameCol: codeCol + 1, first, last };
+  if (best) return best;
+  return { error: sawHeader ? 'noOrderRows' : 'noHeader' };
 }
 
 async function entryInfo(ctx) {
@@ -142,15 +158,12 @@ async function entryInfo(ctx) {
   if (found.error) {
     throw new WorkbookError('noOrderRows', name, `The "${name}" tab has no order rows (rows with a price formula) under its header.`);
   }
-  const rows = [];
-  for (let r = found.first; r <= found.last; r++) {
-    rows.push({
-      row: r,                                  // 0-based sheet row
-      category: found.catCol < 0 ? '' : String(values[r][found.catCol] ?? '').trim(),
-      empty: isEmpty(values[r][found.codeCol]) && isEmpty(values[r][found.nameCol]),
-      name: String(values[r][found.nameCol] ?? ''),
-    });
-  }
+  const rows = found.rows.map((r) => ({
+    row: r,                                    // 0-based sheet row
+    category: found.catCol < 0 ? '' : String(values[r][found.catCol] ?? '').trim(),
+    empty: isEmpty(values[r][found.codeCol]) && isEmpty(values[r][found.nameCol]),
+    name: String(values[r][found.nameCol] ?? ''),
+  }));
   let activeRow = null;
   if (active.worksheet.name === name) {
     activeRow = rows.find((r) => r.row === active.rowIndex) || null;
@@ -181,16 +194,19 @@ export async function getTarget() {
 // One product goes to the target row (replacing what the selected row holds).
 // Several (the basket) go to consecutive empty lines from the selected row
 // down, never over a filled one; fewer are written when the lines run out.
-// expected ({row, filled}, from getTarget): what the pane showed. When a single
-// pick would land elsewhere, or on a row that has filled up since, nothing is
-// written and {written: 0, changed: true} comes back, so the pane can refresh.
+// expected ({row, filled, sheetName}, from getTarget): what the pane showed.
+// When a single pick would land elsewhere (another row or another tab), or on a
+// row that has filled up since, nothing is written and {written: 0, changed:
+// true} comes back, so the pane can refresh.
 export async function writeProducts(products, cellValues, moveToNext = true, expected = null) {
   return Excel.run(async (ctx) => {
     const info = await entryInfo(ctx);
     let slots;
     if (products.length === 1) {
       const first = info.activeRow || info.rows.find((x) => x.empty);
-      if (expected && (!first || first.row !== expected.row || (!expected.filled && !first.empty))) {
+      const moved = expected && (!first || first.row !== expected.row || (!expected.filled && !first.empty)
+        || (expected.sheetName !== undefined && expected.sheetName !== info.sheetName));
+      if (moved) {
         return { written: 0, rows: [], changed: true };
       }
       slots = first ? [first] : [];

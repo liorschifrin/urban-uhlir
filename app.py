@@ -38,7 +38,8 @@ DATA = Path.home() / 'Documents' / 'Urban Uhlir' if FROZEN else SOURCE
 # Documents/Urban Uhlir/Templates, where the user can open and change it.
 TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
 BUNDLED_TEMPLATES = BUNDLE / 'excel'
-TEMPLATE_NAME = 'Kalkulace.xlsx'
+TEMPLATE_NAME = 'Kalkulace.xlsx'      # The template selected at first.
+TEMPLATES_VERSION = 2                 # Raise when the shipped templates change: users then get the new ones.
 ICON = BUNDLE / 'addin' / 'web' / 'assets' / 'icon-128.png'
 SETTINGS_FILE = DATA / 'settings.json'
 ENV_FILE = DATA / '.env'
@@ -161,18 +162,18 @@ TEXT = {
                      'přetáhněte soubor\n{file}\ndo složky\n{folder}\na potom ukončete a znovu otevřete Excel.',
                      'This computer did not allow the automatic install.\n\nTwo folders are now open: drag '
                      'the file\n{file}\ninto the folder\n{folder}\nthen quit Excel and open it again.'),
-    'q_restore': ('Nahradit šablonu {name} původní verzí dodanou s aplikací?\n\n'
-                  'Vaše úpravy této šablony se ztratí. Ostatní šablony zůstanou.',
-                  'Replace the template {name} with the original that came with the app?\n\n'
-                  'Your changes to that template will be lost. Other templates are kept.'),
-    'restored': ('Šablona je obnovena.', 'The template was restored.'),
+    'q_restore': ('Nahradit šablony dodané s aplikací ({name}) jejich původní verzí?\n\n'
+                  'Vaše úpravy těchto šablon se ztratí. Šablony, které jste přidali, zůstanou.',
+                  'Replace the templates that came with the app ({name}) with their original versions?\n\n'
+                  'Your changes to those templates will be lost. Templates you added are kept.'),
+    'restored': ('Původní šablony jsou obnoveny.', 'The original templates were restored.'),
 
     # menu
     'menu': ('Pokročilé', 'Advanced'),
     'menu_login': ('Změnit přihlášení do Démosu…', 'Change Démos login…'),
     'menu_template': ('Otevřít vybranou šablonu v Excelu', 'Open the selected template in Excel'),
     'menu_templates': ('Otevřít složku se šablonami', 'Open the templates folder'),
-    'menu_restore': ('Obnovit původní šablonu…', 'Restore the original template…'),
+    'menu_restore': ('Obnovit původní šablony…', 'Restore the original templates…'),
     'menu_data': ('Otevřít složku s daty', 'Open the data folder'),
     'menu_run': ('Otevřít složku posledního stahování', 'Open the latest download folder'),
 
@@ -308,13 +309,22 @@ def new_template_path(name):
     return path
 
 
-def install_template():
-    """Packaged app: copy the shipped template if the user has none. Never overwrites."""
-    target = TEMPLATES / TEMPLATE_NAME
-    if TEMPLATES.resolve() != BUNDLED_TEMPLATES.resolve() and not target.exists():
-        TEMPLATES.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(BUNDLED_TEMPLATES / TEMPLATE_NAME, target)
-    return target
+def install_templates(replace=False):
+    """Packaged app: copy the shipped templates into the user's templates folder.
+
+    A template the user already has is kept, except once after an update that
+    ships new templates (TEMPLATES_VERSION), or when replace is True.
+    """
+    if TEMPLATES.resolve() == BUNDLED_TEMPLATES.resolve():
+        return
+    updated = load_settings().get('templates_version') != TEMPLATES_VERSION
+    TEMPLATES.mkdir(parents=True, exist_ok=True)
+    for template in BUNDLED_TEMPLATES.glob('*.xlsx'):
+        target = TEMPLATES / template.name
+        if replace or updated or not target.exists():
+            shutil.copy2(template, target)
+    if updated:
+        save_settings(templates_version=TEMPLATES_VERSION)
 
 
 def load_settings():
@@ -474,7 +484,7 @@ class App(ttk.Frame):
         self.details = False
         self.choice = None              # Folder name of the chosen download, or NEW_DOWNLOAD.
         self.runs = []
-        install_template()
+        install_templates()
         self.template_name = load_settings().get('template', TEMPLATE_NAME)
 
         root.title(APP_NAME)
@@ -1026,10 +1036,9 @@ class App(ttk.Frame):
         self.start('template', lambda: make_template.make_template(source, target, samples), done, failed)
 
     def restore_template(self):
-        if messagebox.askyesno(APP_NAME, self.t('q_restore', name=TEMPLATE_NAME), parent=self.root):
-            TEMPLATES.mkdir(parents=True, exist_ok=True)
-            if TEMPLATES.resolve() != BUNDLED_TEMPLATES.resolve():
-                shutil.copy2(BUNDLED_TEMPLATES / TEMPLATE_NAME, TEMPLATES / TEMPLATE_NAME)
+        names = ', '.join(sorted(path.name for path in BUNDLED_TEMPLATES.glob('*.xlsx')))
+        if messagebox.askyesno(APP_NAME, self.t('q_restore', name=names), parent=self.root):
+            install_templates(replace=True)
             self.set_status('restored')
             self.select_template(TEMPLATE_NAME)
 

@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Where the panel (addin/web) is published. See .github/workflows/pages.yml.
@@ -156,17 +157,52 @@ WEBEXTENSION_XML = (
     '<we:snapshot xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>'
     '</we:webextension>'
 )
-CONTENT_TYPES_ADD = (
-    '<Override PartName="/xl/webextensions/taskpanes.xml" '
-    'ContentType="application/vnd.ms-office.webextensiontaskpanes+xml"/>'
-    '<Override PartName="/xl/webextensions/webextension1.xml" '
-    'ContentType="application/vnd.ms-office.webextension+xml"/>'
-)
-ROOT_REL_ADD = (
-    '<Relationship Id="rIdWebExtTaskpanes" '
-    'Type="http://schemas.microsoft.com/office/2011/relationships/webextensiontaskpanes" '
-    'Target="xl/webextensions/taskpanes.xml"/>'
-)
+CONTENT_TYPES_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
+RELATIONSHIPS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+VBA_CONTENT_TYPE = 'application/vnd.ms-office.vbaProject'
+TASKPANES_REL_TYPE = 'http://schemas.microsoft.com/office/2011/relationships/webextensiontaskpanes'
+PANEL_CONTENT_TYPES = {
+    '/xl/webextensions/taskpanes.xml': 'application/vnd.ms-office.webextensiontaskpanes+xml',
+    '/xl/webextensions/webextension1.xml': 'application/vnd.ms-office.webextension+xml',
+}
+# Files left out of the copy: the macros (with their signature) and any add-in reference Excel saved.
+DROPPED = ('xl/vbaProject', 'xl/_rels/vbaProject', 'xl/webextensions/')
+
+
+def _package_xml(root, namespace):
+    """Serialize one of the package's own XML files with its namespace as the default one."""
+    ET.register_namespace('', namespace)
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            + ET.tostring(root, encoding='unicode')).encode('utf-8')
+
+
+def _content_types(data, panel):
+    root = ET.fromstring(data)
+    for item in list(root):
+        kind, part = item.get('ContentType', ''), item.get('PartName', '')
+        if kind == VBA_CONTENT_TYPE or part.lstrip('/').startswith(DROPPED):
+            root.remove(item)
+        elif MACRO_MAIN.fullmatch(kind):
+            item.set('ContentType', XLSX_MAIN)
+    if panel:
+        for part, kind in PANEL_CONTENT_TYPES.items():
+            ET.SubElement(root, f'{{{CONTENT_TYPES_NS}}}Override', PartName=part, ContentType=kind)
+    return _package_xml(root, CONTENT_TYPES_NS)
+
+
+def _relationships(data, drop, add=None):
+    """Remove the relationships drop(type, target) accepts; add = (type, target) gets an unused id."""
+    root = ET.fromstring(data)
+    for item in list(root):
+        if drop(item.get('Type', ''), item.get('Target', '')):
+            root.remove(item)
+    if add:
+        used = {item.get('Id') for item in root}
+        number = 1
+        while f'rId{number}' in used:
+            number += 1
+        ET.SubElement(root, f'{{{RELATIONSHIPS_NS}}}Relationship', Id=f'rId{number}', Type=add[0], Target=add[1])
+    return _package_xml(root, RELATIONSHIPS_NS)
 
 
 def convert_part(name, data, panel=True):
@@ -176,23 +212,15 @@ def convert_part(name, data, panel=True):
     add-in reference saved by Excel are dropped; with panel=True the result
     declares the parts from panel_parts(), which the caller must add.
     """
-    if name.startswith(('xl/vbaProject', 'xl/webextensions/')):
+    if name.startswith(DROPPED):
         return None
     if name == '[Content_Types].xml':
-        text = MACRO_MAIN.sub(XLSX_MAIN, data.decode('utf-8'))
-        text = re.sub(r'<Default [^>]*ContentType="application/vnd\.ms-office\.vbaProject"[^>]*/>', '', text)
-        text = re.sub(r'<Override [^>]*PartName="/xl/(?:webextensions/|vbaProject)[^"]*"[^>]*/>', '', text)
-        if panel:
-            text = text.replace('</Types>', CONTENT_TYPES_ADD + '</Types>')
-        return text.encode('utf-8')
+        return _content_types(data, panel)
     if name == 'xl/_rels/workbook.xml.rels':
-        return re.sub(r'<Relationship [^>]*relationships/vbaProject"[^>]*/>', '',
-                      data.decode('utf-8')).encode('utf-8')
+        return _relationships(data, lambda kind, target: kind.endswith('/vbaProject'))
     if name == '_rels/.rels':
-        text = re.sub(r'<Relationship [^>]*relationships/webextensiontaskpanes"[^>]*/>', '', data.decode('utf-8'))
-        if panel:
-            text = text.replace('</Relationships>', ROOT_REL_ADD + '</Relationships>')
-        return text.encode('utf-8')
+        return _relationships(data, lambda kind, target: kind == TASKPANES_REL_TYPE,
+                              (TASKPANES_REL_TYPE, 'xl/webextensions/taskpanes.xml') if panel else None)
     if name == 'docProps/core.xml':   # No personal names in a file that gets passed around.
         text = re.sub(r'<dc:creator>[^<]*</dc:creator>', '<dc:creator></dc:creator>', data.decode('utf-8'))
         text = re.sub(r'<cp:lastModifiedBy>[^<]*</cp:lastModifiedBy>', '<cp:lastModifiedBy></cp:lastModifiedBy>', text)

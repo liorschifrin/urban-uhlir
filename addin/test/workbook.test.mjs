@@ -83,7 +83,80 @@ test('findOrderLines: accents and case in the header do not matter', () => {
   const values = [['', '', ''], ['KOD', 'Popis ', 'cena'], ['', '', 'Kč'], ['', '', ''], ['', '', ''], ['', '', 'součet']];
   const formulas = [['', '', ''], ['KOD', 'Popis ', 'cena'], ['', '', 'Kč'], ['', '', '=A1'], ['', '', '=A2'], ['', '', 'součet']];
   assert.deepEqual(wbApi.findOrderLines(values, formulas),
-    { headerRow: 1, catCol: -1, codeCol: 0, nameCol: 1, first: 3, last: 4 });
+    { headerRow: 1, catCol: -1, codeCol: 0, nameCol: 1, rows: [3, 4] });
+});
+
+// The shipped templates: one long table with section headings between blocks of order lines.
+function sectionedWorkbook() {
+  const other = new FakeWorkbook();
+  const k = other.addSheet('kalkulace');
+  other.addSheet('produkty');
+  ['Kategorie', 'kód', 'popis', 'ceníková cena'].forEach((h, c) => k.set(31, c, h));   // row 32
+  k.set(32, 3, 'Kč');                                                                    // row 33: units
+  k.set(33, 2, 'Section A');                                                             // row 34
+  for (let r = 34; r <= 63; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); }       // rows 35-64
+  k.set(64, 2, 'Section B');                                                             // row 65
+  for (let r = 65; r <= 70; r++) { k.set(r, 0, 'Vše'); k.setFormula(r, 3, '=1'); }       // rows 66-71
+  other.select('kalkulace', 0, 0);
+  installFakeOffice(other);
+  return { other, k };
+}
+
+test('section headings inside the table are never order lines', async () => {
+  const { other, k } = sectionedWorkbook();
+  const first = await wbApi.getTarget();
+  assert.equal(first.row, 34);                               // row 35, not the "Section A" row
+  assert.equal(first.freeRows, 36);
+  other.select('kalkulace', 64, 2);                          // the user clicks "Section B"
+  const t = await wbApi.getTarget();
+  assert.equal(t.fromSelection, false);                      // not a target: falls back to the first empty line
+  await wbApi.writeProducts([PRODUCTS[1]], cellValues);
+  assert.equal(k.get(64, 2), 'Section B');                   // untouched
+  assert.equal(k.get(34, 2), 'Závěs naložený');
+});
+
+test('filling runs on past a section heading', async () => {
+  const { other, k } = sectionedWorkbook();
+  for (let r = 34; r <= 62; r++) k.set(r, 2, 'x');           // rows 35-63 filled, 64 free
+  other.select('kalkulace', 63, 2);
+  const res = await wbApi.writeProducts(PRODUCTS, cellValues);
+  assert.deepEqual(res.rows, [63, 65, 66]);                  // row 64, then 66 and 67: never 65
+  assert.equal(k.get(64, 2), 'Section B');
+  assert.deepEqual([other.active.row, other.active.col], [67, 2]);
+});
+
+test('findOrderLines: the headings with the most order lines under them win', () => {
+  const blank = () => ['', '', '', ''];
+  const values = Array.from({ length: 14 }, blank);
+  const formulas = Array.from({ length: 14 }, blank);
+  for (const r of [0, 6]) { values[r] = ['kód', 'popis', 'cena', '']; formulas[r] = [...values[r]]; }
+  formulas[1][2] = '=A1';                                    // a small look-alike block above the real table
+  for (const r of [7, 8, 9, 11]) formulas[r][2] = '=A1';
+  formulas[10][2] = 150;                                     // a price typed over the formula: still an order line
+  formulas[12][2] = 'celkem';                                // a label under the table: not one
+  const found = wbApi.findOrderLines(values, formulas);
+  assert.equal(found.headerRow, 6);
+  assert.deepEqual(found.rows, [7, 8, 9, 10, 11]);
+});
+
+test('findOrderLines: an empty row inside the table is skipped, not written to', () => {
+  const blank = () => ['', '', ''];
+  const values = Array.from({ length: 8 }, blank);
+  const formulas = Array.from({ length: 8 }, blank);
+  values[0] = ['kód', 'popis', 'cena']; formulas[0] = [...values[0]];
+  for (const r of [1, 2, 4, 5]) formulas[r][2] = '=A1';
+  assert.deepEqual(wbApi.findOrderLines(values, formulas).rows, [1, 2, 4, 5]);
+});
+
+test('a pick stops when the order tab changed since the pane showed its target', async () => {
+  const shown = await wbApi.getTarget();                    // on kalkulace
+  wb.addSheet('zakázka');
+  addOrderTable(wb.sheets.get('zakázka'));
+  await wbApi.setSheetNames({ catalog: 'produkty', order: 'zakázka' });
+  const res = await wbApi.writeProducts([PRODUCTS[0]], cellValues, true,
+    { row: shown.row, filled: shown.filled, sheetName: shown.sheetName });
+  assert.deepEqual(res, { written: 0, rows: [], changed: true });
+  assert.equal(wb.sheets.get('zakázka').get(33, 2), '');
 });
 
 test('missing header or order tab is a clear error', async () => {
