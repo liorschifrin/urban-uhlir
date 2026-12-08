@@ -19,12 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from dotenv import dotenv_values, set_key
 
 import download_categories
 import excel_addin
+import make_template
 import update_workbook
 
 APP_NAME = 'Démos katalog'
@@ -76,6 +77,10 @@ TEXT = {
 
     # 2. workbook
     'excel_title': ('2. Excel s ceníkem', '2. Excel workbook with the price list'),
+    'excel_template': ('Šablona:', 'Template:'),
+    'template_add': ('Přidat…', 'Add…'),
+    'template_pick': ('Vyberte sešit Excelu, který chcete používat jako šablonu',
+                      'Choose the Excel workbook to use as a template'),
     'excel_source': ('Použít ceník:', 'Use price list:'),
     'choice_run': ('{when} · {rows} položek', '{when} · {rows} items'),
     'choice_newest': (' (nejnovější)', ' (newest)'),
@@ -102,6 +107,10 @@ TEXT = {
     's_downloading': ('Stahuji ceník (trvá to několik minut)', 'Downloading the price list (takes several minutes)'),
     's_building': ('Vytvářím Excel', 'Creating the workbook'),
     's_installing': ('Instaluji doplněk do Excelu', 'Installing the add-in into Excel'),
+    's_template': ('Připravuji šablonu', 'Preparing the template'),
+    's_template_added': ('Šablona {name} je přidána a vybrána. Při vytvoření Excelu se do ní doplní ceník.',
+                         'Template {name} was added and selected. The price list is filled in when a workbook '
+                         'is created.'),
     'mac_allow': ('Pokud se Mac zeptá, zda smí aplikace přistupovat k datům jiných aplikací, klikněte na Povolit.',
                   'If the Mac asks whether the app may access data from other apps, click Allow.'),
     's_stopped': ('Stahování zastaveno. Co se už stáhlo, zůstává uložené.',
@@ -152,15 +161,17 @@ TEXT = {
                      'přetáhněte soubor\n{file}\ndo složky\n{folder}\na potom ukončete a znovu otevřete Excel.',
                      'This computer did not allow the automatic install.\n\nTwo folders are now open: drag '
                      'the file\n{file}\ninto the folder\n{folder}\nthen quit Excel and open it again.'),
-    'q_restore': ('Nahradit šablonu původní verzí dodanou s aplikací?\n\nVaše úpravy šablony se ztratí.',
-                  'Replace the template with the original that came with the app?\n\n'
-                  'Your changes to the template will be lost.'),
+    'q_restore': ('Nahradit šablonu {name} původní verzí dodanou s aplikací?\n\n'
+                  'Vaše úpravy této šablony se ztratí. Ostatní šablony zůstanou.',
+                  'Replace the template {name} with the original that came with the app?\n\n'
+                  'Your changes to that template will be lost. Other templates are kept.'),
     'restored': ('Šablona je obnovena.', 'The template was restored.'),
 
     # menu
     'menu': ('Pokročilé', 'Advanced'),
     'menu_login': ('Změnit přihlášení do Démosu…', 'Change Démos login…'),
-    'menu_template': ('Otevřít šablonu Excelu', 'Open the Excel template'),
+    'menu_template': ('Otevřít vybranou šablonu v Excelu', 'Open the selected template in Excel'),
+    'menu_templates': ('Otevřít složku se šablonami', 'Open the templates folder'),
     'menu_restore': ('Obnovit původní šablonu…', 'Restore the original template…'),
     'menu_data': ('Otevřít složku s daty', 'Open the data folder'),
     'menu_run': ('Otevřít složku posledního stahování', 'Open the latest download folder'),
@@ -170,12 +181,18 @@ TEXT = {
                 'Signing in to Démos failed. Check the username and password.'),
     'e_network': ('Nepodařilo se připojit k Démosu. Zkontrolujte připojení k internetu a zkuste to znovu.',
                   'Could not connect to Démos. Check the internet connection and try again.'),
-    'e_template_filled': ('Šablona obsahuje celý ceník místo několika ukázkových produktů. '
-                          'Použijte Pokročilé → Obnovit původní šablonu.',
-                          'The template holds a whole price list instead of a few sample products. '
-                          'Use Advanced → Restore the original template.'),
-    'e_template_missing': ('Šablona Excelu nebyla nalezena. Použijte Pokročilé → Obnovit původní šablonu.',
-                           'The Excel template was not found. Use Advanced → Restore the original template.'),
+    'e_template_filled': ('Vybraná šablona obsahuje celý ceník místo několika ukázkových produktů. '
+                          'Přidejte ji znovu tlačítkem Přidat… vedle seznamu šablon, nebo vyberte jinou šablonu.',
+                          'The selected template holds a whole price list instead of a few sample products. '
+                          'Add it again with the Add… button next to the template list, or choose another template.'),
+    'e_template_missing': ('Vybraná šablona nebyla nalezena. Vyberte jinou, nebo použijte '
+                           'Pokročilé → Obnovit původní šablonu.',
+                           'The selected template was not found. Choose another one, or use '
+                           'Advanced → Restore the original template.'),
+    'e_template_invalid': ('Tento soubor nelze použít jako šablonu. Šablona musí být sešit Excelu (.xlsx) '
+                           's listy „produkty“ a „nastavení“, jako původní šablona.\n\n{detail}',
+                           'This file cannot be used as a template. A template must be an Excel workbook (.xlsx) '
+                           'with the tabs “produkty” and “nastavení”, like the original template.\n\n{detail}'),
     'e_generic': ('Něco se nepovedlo.\n\n{detail}', 'Something went wrong.\n\n{detail}'),
 }
 
@@ -264,7 +281,31 @@ def find_runs(root=None):
 def newest_workbook(root=None):
     """The most recently created workbook, or None."""
     folder = (root or DATA) / Path(update_workbook.OUTPUT_FILENAME).parent
-    return max(folder.glob(f'{Path(TEMPLATE_NAME).stem} *.xlsx'), key=lambda p: p.stat().st_mtime, default=None)
+    files = [p for p in folder.glob('*.xlsx') if not p.name.startswith('~$')]
+    return max(files, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def list_templates():
+    """The templates the user can choose from: the workbooks in the templates folder."""
+    return sorted((p for p in TEMPLATES.glob('*.xlsx') if not p.name.startswith('~$')),
+                  key=lambda p: p.name.casefold())
+
+
+def check_template(path):
+    """Raise unless path is a workbook the app can fill; returns how many products it holds."""
+    with update_workbook.ZipFile(path) as book:
+        update_workbook.sheet_part(book, update_workbook.CATEGORY_LIST_SHEET)
+    return update_workbook.catalog_product_count(path)
+
+
+def new_template_path(name):
+    """A free path in the templates folder for a template called name (any extension)."""
+    stem = ''.join(c for c in Path(name).stem if c not in '\\/:*?"<>|').strip(' .') or 'Template'
+    path, number = TEMPLATES / f'{stem}.xlsx', 2
+    while path.exists():
+        path = TEMPLATES / f'{stem} ({number}).xlsx'
+        number += 1
+    return path
 
 
 def install_template():
@@ -350,7 +391,7 @@ def error_key(error):
         return 'e_network'
     if 'looks like a filled workbook' in text:
         return 'e_template_filled'
-    if isinstance(error, FileNotFoundError) and TEMPLATE_NAME in text:
+    if isinstance(error, FileNotFoundError) and str(TEMPLATES) in text:
         return 'e_template_missing'
     return None
 
@@ -412,7 +453,8 @@ class LoginDialog(tk.Toplevel):
 
 class App(ttk.Frame):
     WRAP = 520   # Width of wrapped text, in pixels.
-    BUSY_TEXT = {'download': 's_downloading', 'build': 's_building', 'install': 's_installing'}
+    BUSY_TEXT = {'download': 's_downloading', 'build': 's_building', 'install': 's_installing',
+                 'template': 's_template'}
 
     def __init__(self, root):
         super().__init__(root, padding=16)
@@ -432,7 +474,8 @@ class App(ttk.Frame):
         self.details = False
         self.choice = None              # Folder name of the chosen download, or NEW_DOWNLOAD.
         self.runs = []
-        self.template = install_template()
+        install_template()
+        self.template_name = load_settings().get('template', TEMPLATE_NAME)
 
         root.title(APP_NAME)
         root.resizable(False, False)
@@ -505,9 +548,15 @@ class App(ttk.Frame):
         row = ttk.Frame(frame)
         row.grid(row=0, column=0, sticky='ew')
         row.columnconfigure(1, weight=1)
-        ttk.Label(row, text=self.t('excel_source')).grid(row=0, column=0, padx=(0, 8))
+        ttk.Label(row, text=self.t('excel_template')).grid(row=0, column=0, sticky='w', padx=(0, 8))
+        self.template_box = ttk.Combobox(row, state='readonly')
+        self.template_box.grid(row=0, column=1, sticky='ew')
+        self.template_box.bind('<<ComboboxSelected>>', lambda _: self.template_chosen())
+        self.template_button = ttk.Button(row, text=self.t('template_add'), command=self.add_template)
+        self.template_button.grid(row=0, column=2, padx=(6, 0))
+        ttk.Label(row, text=self.t('excel_source')).grid(row=1, column=0, sticky='w', padx=(0, 8), pady=(8, 0))
         self.source_box = ttk.Combobox(row, state='readonly')
-        self.source_box.grid(row=0, column=1, sticky='ew')
+        self.source_box.grid(row=1, column=1, columnspan=2, sticky='ew', pady=(8, 0))
         self.source_box.bind('<<ComboboxSelected>>', lambda _: self.source_chosen())
         self.source_options = []
         row = ttk.Frame(frame)
@@ -561,7 +610,9 @@ class App(ttk.Frame):
         advanced = tk.Menu(menu, tearoff=False)
         advanced.add_command(label=self.t('menu_login'), command=self.ask_login)
         advanced.add_separator()
-        advanced.add_command(label=self.t('menu_template'), command=lambda: open_path(install_template()))
+        advanced.add_command(label=self.t('menu_template'),
+                             command=lambda: self.template.exists() and open_path(self.template))
+        advanced.add_command(label=self.t('menu_templates'), command=lambda: open_path(TEMPLATES))
         advanced.add_command(label=self.t('menu_restore'), command=self.restore_template)
         advanced.add_separator()
         advanced.add_command(label=self.t('menu_data'), command=lambda: open_path(DATA))
@@ -596,6 +647,18 @@ class App(ttk.Frame):
     @property
     def workbook(self):
         return newest_workbook(DATA)
+
+    @property
+    def template(self):
+        return TEMPLATES / self.template_name
+
+    def template_chosen(self):
+        self.select_template(self.template_box.get())
+
+    def select_template(self, name):
+        self.template_name = name
+        save_settings(template=name)
+        self.refresh()
 
     def complete_runs(self):
         return [run for run in self.runs if run.complete]
@@ -632,7 +695,13 @@ class App(ttk.Frame):
         self.login_info.config(text=self.t('login_set', user=username) if username and password
                                else self.t('login_missing'))
 
-        # 2. Workbook: every complete download, then "download a new one".
+        # 2. Workbook: the templates in the templates folder...
+        names = [path.name for path in list_templates()]
+        if self.template_name not in names:
+            self.template_name = TEMPLATE_NAME if TEMPLATE_NAME in names or not names else names[0]
+        self.template_box['values'] = names
+        self.template_box.set(self.template_name)
+        # ...and every complete download, then "download a new one".
         labels = []
         for index, run in enumerate(complete):
             label = self.t('choice_run', when=self.when(run.when), rows=self.number(run.rows))
@@ -663,7 +732,8 @@ class App(ttk.Frame):
     def update_buttons(self):
         idle = not self.busy
         self.download_button.state(['!disabled'] if idle or self.busy == 'download' else ['disabled'])
-        for widget in (self.build_button, self.source_box, self.login_button, self.addin_button):
+        for widget in (self.build_button, self.source_box, self.template_box, self.template_button,
+                       self.login_button, self.addin_button):
             widget.state(['!disabled'] if idle else ['disabled'])
         for widget in (self.open_button, self.reveal_button):
             widget.state(['!disabled'] if self.workbook else ['disabled'])
@@ -718,7 +788,7 @@ class App(ttk.Frame):
         self.started_at = datetime.now().timestamp()
         self.progress_note = {'download': self.t('p_signing_in'),
                               'install': self.t('mac_allow') if sys.platform == 'darwin' else ''}.get(kind, '')
-        self.set_progress(None if kind == 'install' else 0)
+        self.set_progress(0 if kind in ('download', 'build') else None)
         self.write_log(f'\n=== {tr("en", self.BUSY_TEXT[kind])} ({datetime.now():%H:%M:%S}) ===\n')
         self.refresh()
 
@@ -858,7 +928,7 @@ class App(ttk.Frame):
         if run.missing and not messagebox.askyesno(
                 APP_NAME, self.t('q_incomplete', when=self.when(run.when), n=run.missing), parent=self.root):
             return
-        template = install_template()
+        template = self.template
         output = update_workbook.default_output(template, DATA)
 
         def work():
@@ -923,12 +993,45 @@ class App(ttk.Frame):
 
         self.start('install', lambda: excel_addin.install(DATA), done, failed)
 
+    def add_template(self):
+        """Let the user pick any kalkulace workbook and keep a copy of it as a template.
+
+        The copy goes through make_template: its price list is replaced by the sample
+        products and macros are left out, so a filled or old workbook can be used.
+        """
+        chosen = filedialog.askopenfilename(parent=self.root, title=self.t('template_pick'),
+                                            filetypes=[('Excel', '*.xlsx *.xlsm')])
+        if not chosen:
+            return
+        source = Path(chosen)
+        try:
+            check_template(source)
+        except Exception as error:
+            messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
+                                 parent=self.root)
+            return
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
+        target = new_template_path(source.name)
+
+        def done(_):
+            self.set_status('s_template_added', name=target.name)
+            self.select_template(target.name)
+
+        def failed(error):
+            target.unlink(missing_ok=True)
+            messagebox.showerror(APP_NAME, self.t('e_template_invalid', detail=str(error) or type(error).__name__),
+                                 parent=self.root)
+
+        samples = BUNDLED_TEMPLATES / make_template.SAMPLE_CSV.name
+        self.start('template', lambda: make_template.make_template(source, target, samples), done, failed)
+
     def restore_template(self):
-        if messagebox.askyesno(APP_NAME, self.t('q_restore'), parent=self.root):
+        if messagebox.askyesno(APP_NAME, self.t('q_restore', name=TEMPLATE_NAME), parent=self.root):
             TEMPLATES.mkdir(parents=True, exist_ok=True)
             if TEMPLATES.resolve() != BUNDLED_TEMPLATES.resolve():
                 shutil.copy2(BUNDLED_TEMPLATES / TEMPLATE_NAME, TEMPLATES / TEMPLATE_NAME)
             self.set_status('restored')
+            self.select_template(TEMPLATE_NAME)
 
 
 def main():

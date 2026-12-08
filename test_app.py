@@ -1,6 +1,8 @@
 """Offline checks for the desktop app's data helpers (no window is opened)."""
+import csv as csv_module
 import json
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -117,6 +119,9 @@ class WindowTests(unittest.TestCase):
         self.new = make_run(self.data, '20261015T100000000000Z', rows=52268, failures=[{}])
         make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)   # stopped: never offered
         self.window = app.App(self.root)
+        # Let Tk show the window now: one destroyed before it was ever shown crashes Tk 9 on a Mac
+        # when a later test processes events.
+        self.root.update()
 
     def test_czech_by_default_and_choices_are_the_complete_downloads(self):
         labels = list(self.window.source_box['values'])
@@ -166,6 +171,74 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(any('vbaProject' in name for name in names))
         self.assertIn(workbook.name, self.window.status.cget('text'))
         self.assertIn(workbook.name, self.window.workbook_info.cget('text'))
+
+    def wait_until_idle(self):
+        for _ in range(200):               # Wait for the worker thread, pumping the window.
+            self.window.pump()
+            self.root.update()
+            if not self.window.busy:
+                return
+            time.sleep(0.05)
+        self.fail('the task did not finish')
+
+    def test_template_can_be_chosen_and_is_remembered(self):
+        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME])
+        shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, app.TEMPLATES / 'Kuchyně.xlsx')
+        (app.TEMPLATES / '~$Kuchyně.xlsx').write_bytes(b'lock file')      # Excel's lock file: not a template
+        self.window.refresh()
+        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME, 'Kuchyně.xlsx'])
+        self.window.template_box.set('Kuchyně.xlsx')
+        self.window.template_chosen()
+        self.assertEqual(self.window.template, app.TEMPLATES / 'Kuchyně.xlsx')
+        self.assertEqual(app.App(app.tk.Toplevel(self.root)).template_name, 'Kuchyně.xlsx')
+        (app.TEMPLATES / 'Kuchyně.xlsx').unlink()                          # deleted: back to the original
+        self.window.refresh()
+        self.assertEqual(self.window.template_name, app.TEMPLATE_NAME)
+
+    def test_workbook_is_created_from_the_chosen_template(self):
+        shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, app.TEMPLATES / 'Kuchyně.xlsx')
+        (self.new / 'combined.csv').write_bytes((app.BUNDLED_TEMPLATES / 'sample_products.csv').read_bytes())
+        self.window.select_template('Kuchyně.xlsx')
+        with patch.object(app.messagebox, 'askyesno', return_value=True), patch.object(app, 'open_path'):
+            self.window.create_excel()
+            self.wait_until_idle()
+        self.assertTrue(app.newest_workbook(self.data).name.startswith('Kuchyně 20'))
+
+    def test_add_template_from_a_filled_workbook(self):
+        filled = self.data / 'Zakázka Novák.xlsx'
+        csv = self.data / 'many.csv'
+        with (app.BUNDLED_TEMPLATES / 'sample_products.csv').open(encoding='utf-8-sig', newline='') as handle:
+            header, first = list(csv_module.reader(handle))[:2]
+        with csv.open('w', encoding='utf-8-sig', newline='') as handle:
+            csv_module.writer(handle).writerows(
+                [header, *([*first[:3], str(100000 + n), f'Produkt {n}', *first[5:]] for n in range(250))])
+        with patch.object(app.update_workbook, 'TEMPLATE_MAX_PRODUCTS', 10 ** 6):
+            app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
+        self.assertEqual(app.check_template(filled), 250)                  # too many products for a template
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
+            self.window.add_template()
+            self.wait_until_idle()
+        added = app.TEMPLATES / 'Zakázka Novák.xlsx'
+        self.assertEqual(self.window.template, added)
+        self.assertEqual(app.check_template(added), 20)                    # now the sample products
+        with ZipFile(added) as book:
+            self.assertFalse([name for name in book.namelist() if 'webextension' in name])
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
+            self.window.add_template()                                     # same name again: kept apart
+            self.wait_until_idle()
+        self.assertEqual(self.window.template_name, 'Zakázka Novák (2).xlsx')
+
+    def test_a_file_that_is_not_a_kalkulace_workbook_is_refused(self):
+        other = self.data / 'notes.xlsx'
+        with ZipFile(other, 'w') as book:
+            book.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/'
+                          '2006/main"><sheets><sheet name="List1" sheetId="1"/></sheets></workbook>')
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(other)), \
+             patch.object(app.messagebox, 'showerror') as showerror:
+            self.window.add_template()
+        showerror.assert_called_once()
+        self.assertIn('„produkty“', showerror.call_args[0][1])
+        self.assertEqual(list(self.window.template_box['values']), [app.TEMPLATE_NAME])
 
     def test_details_are_hidden_until_asked_for(self):
         self.assertFalse(self.window.log_frame.winfo_manager())
