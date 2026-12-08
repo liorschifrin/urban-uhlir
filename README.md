@@ -72,7 +72,7 @@ Where the app keeps things:
 | Created workbooks | `output/` | `Documents/Urban Uhlir/output` |
 | Login (`.env`), language and chosen template (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
 
-The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates are copied over the user's same-named ones once. Templates the user added are never touched. Advanced → Restore the original templates does the same copy on request.
+The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates replace the user's same-named ones once. A template replaced this way is first moved to `Templates/Previous versions`, so nothing is lost. Templates the user added are never touched. Advanced → Restore the original templates does the same on request.
 
 On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
 
@@ -142,7 +142,7 @@ Formulas, formatting, validation and other sheets are copied unchanged. Whole-nu
 
 ## How the workbook works
 
-On `kalkulace`, the rows under the **kód** and **popis** headings are the order lines. The search panel writes the product **code** into the kód column (B) and the name into popis (C). Everything else follows from formulas:
+On `kalkulace`, the rows under the **kód** and **popis** headings are the order lines: in the shipped templates rows 35–181, in four sections (A: 35–64, B: 66–163, C: 165–174, D: 176–181) with a heading row before each. The recap at the top adds sections A and B as **celkem materiál** and sections C and D as **celkem ostatní**. The search panel writes the product **code** into the kód column (B) and the name into popis (C). Everything else follows from formulas:
 
 - AI (helper) = `MATCH(B, produkty!D:D, 0)`: the product's row in `produkty`
 - D (list price), E (my discount) = `INDEX(produkty!I/K, AI)`

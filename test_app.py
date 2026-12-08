@@ -84,9 +84,16 @@ class AppHelperTests(unittest.TestCase):
             with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1):
                 app.install_templates()                          # an update with new templates replaces it
             self.assertEqual(installed.read_bytes(), original)
+            kept = list((app.TEMPLATES / app.PREVIOUS_TEMPLATES).iterdir())
+            self.assertEqual([p.read_bytes() for p in kept], [b'changed by the user'])   # ...but nothing is lost
+            self.assertTrue(kept[0].name.startswith('Kalkulace 20'))
+            self.assertEqual(sorted(p.name for p in app.list_templates()), shipped)       # and it isn't offered
             installed.write_bytes(b'changed again')
             app.install_templates(replace=True)                  # "Restore the original templates"
             self.assertEqual(installed.read_bytes(), original)
+            self.assertEqual(len(list((app.TEMPLATES / app.PREVIOUS_TEMPLATES).iterdir())), 2)
+            app.install_templates(replace=True)                  # nothing changed: nothing to keep
+            self.assertEqual(len(list((app.TEMPLATES / app.PREVIOUS_TEMPLATES).iterdir())), 2)
 
     def test_every_text_has_both_languages_with_the_same_placeholders(self):
         for key, (czech, english) in app.TEXT.items():

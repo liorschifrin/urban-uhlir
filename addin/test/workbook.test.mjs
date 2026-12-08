@@ -148,6 +148,29 @@ test('findOrderLines: an empty row inside the table is skipped, not written to',
   assert.deepEqual(wbApi.findOrderLines(values, formulas).rows, [1, 2, 4, 5]);
 });
 
+test('text in a price cell does not make a section heading an order line', async () => {
+  const { other, k } = sectionedWorkbook();
+  k.set(64, 3, 'cena dohodou');                              // a label typed next to "Section B"
+  other.select('kalkulace', 64, 2);
+  assert.equal((await wbApi.getTarget()).fromSelection, false);
+  await wbApi.writeProducts([PRODUCTS[1]], cellValues);
+  assert.equal(k.get(64, 2), 'Section B');
+  k.set(40, 3, '1 250,50');                                  // a price typed as text is still a price
+  other.select('kalkulace', 40, 2);
+  assert.equal((await wbApi.getTarget()).fromSelection, true);
+});
+
+test('findOrderLines: a second table right below is not swallowed by the first', () => {
+  const blank = () => ['', '', ''];
+  const values = Array.from({ length: 12 }, blank);
+  const formulas = Array.from({ length: 12 }, blank);
+  for (const r of [0, 4]) { values[r] = ['kód', 'popis', 'cena']; formulas[r] = [...values[r]]; }
+  for (const r of [1, 2, 5, 6, 7, 8]) formulas[r][2] = '=A1';
+  const found = wbApi.findOrderLines(values, formulas);
+  assert.equal(found.headerRow, 4);                          // the larger table, and only its own rows
+  assert.deepEqual(found.rows, [5, 6, 7, 8]);
+});
+
 test('a pick stops when the order tab changed since the pane showed its target', async () => {
   const shown = await wbApi.getTarget();                    // on kalkulace
   wb.addSheet('zakázka');

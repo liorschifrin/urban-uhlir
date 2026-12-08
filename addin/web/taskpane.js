@@ -272,6 +272,8 @@ async function saveSettings() {
   target = null;
   targetError = null;
   stale = true;
+  catalogGen += 1;                 // a price list still being read belongs to the old tabs: ignore it
+  clearTimeout(reloadTimer);
   renderTarget();
   try {
     await wb.setSheetNames({ catalog: els.catalogSheet.value, order: els.orderSheet.value });
@@ -284,8 +286,6 @@ async function saveSettings() {
   els.catalogSheet.value = names.catalog;
   els.orderSheet.value = names.order;
   els.note.textContent = t('saved');
-  catalogGen += 1;
-  clearTimeout(reloadTimer);
   await watchCatalog();
   await Promise.all([reloadCatalog(), refreshTarget()]);
 }
