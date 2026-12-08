@@ -33,11 +33,15 @@ jobs:
       - name: Zip the app
         shell: bash
         run: |
-          cd dist
+          # The app together with the user instructions, in one folder.
+          mkdir -p package/Demos-Katalog
+          cp "handover/Navod - Instructions.html" package/Demos-Katalog/
           if [ "$RUNNER_OS" = "macOS" ]; then
-            ditto -c -k --keepParent "Demos Katalog.app" "../${{ matrix.artifact }}.zip"
+            ditto "dist/Demos Katalog.app" "package/Demos-Katalog/Demos Katalog.app"
+            ditto -c -k --keepParent package/Demos-Katalog "${{ matrix.artifact }}.zip"
           else
-            7z a "../${{ matrix.artifact }}.zip" "Demos Katalog"
+            cp -R "dist/Demos Katalog" package/Demos-Katalog/
+            (cd package && 7z a "../${{ matrix.artifact }}.zip" Demos-Katalog)
           fi
       - uses: actions/upload-artifact@v4
         with:

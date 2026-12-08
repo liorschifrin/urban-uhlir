@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Démos katalog – návod / instructions</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1f1f1f; --muted: #5f5f5f; --line: #d9d9d9; --accent: #8a7600; --bg: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f0f0f0; --muted: #b0b0b0; --line: #3a3a3a; --accent: #d4b901; --bg: #1f1f1f; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 26px 0 6px; }
+  .lang { margin: 0 0 18px; color: var(--muted); }
+  .lang a { color: var(--accent); }
+  ol { padding-left: 22px; margin: 6px 0; }
+  li { margin: 6px 0; }
+  .note { color: var(--muted); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 36px 0; }
+  b { font-weight: 600; }
+  @media print { main { padding: 0; } hr { page-break-after: always; border: 0; } .lang { display: none; } }
+</style>
+</head>
+<body>
+<main>
+
+<section id="cs" lang="cs">
+<h1>Démos katalog – návod</h1>
+<p class="lang"><a href="#en">English version below</a></p>
+<p>Aplikace stáhne ceník z Démosu, vytvoří z něj Excel pro kalkulace a nainstaluje do Excelu panel pro vyhledávání produktů. Je potřeba Excel (Microsoft 365 nebo Excel 2021 a novější) a připojení k internetu.</p>
+
+<h2>1. Spuštění aplikace</h2>
+<ol>
+  <li><b>Mac:</b> rozbalte stažený soubor zip. Na aplikaci <b>Demos Katalog</b> klikněte pravým tlačítkem, zvolte <b>Otevřít</b> a potvrďte <b>Otevřít</b>. Takto se otevírá jen poprvé; příště stačí dvojklik. Pokud se Mac zeptá, zda smí aplikace přistupovat ke složce Dokumenty, klikněte na <b>Povolit</b>: ukládá tam ceníky a vytvořené soubory.</li>
+  <li><b>Windows:</b> na soubor zip klikněte pravým tlačítkem a zvolte <b>Extrahovat vše</b>. Otevřete složku <b>Demos Katalog</b> a spusťte <b>Demos Katalog.exe</b>. Pokud se objeví okno „Systém Windows ochránil váš počítač“, klikněte na <b>Další informace</b> a potom na <b>Přesto spustit</b>.</li>
+</ol>
+<p class="note">Jazyk aplikace přepnete vpravo nahoře (Čeština / English).</p>
+
+<h2>2. Stažení ceníku</h2>
+<ol>
+  <li>Klikněte na <b>Stáhnout nový ceník</b>.</li>
+  <li>Poprvé zadejte své přihlašovací údaje na demos24plus.com. Uloží se jen ve vašem počítači.</li>
+  <li>Stažení trvá několik minut; dole vidíte průběh. Tlačítko <b>Zobrazit podrobnosti</b> ukáže podrobný záznam.</li>
+</ol>
+
+<h2>3. Vytvoření Excelu</h2>
+<ol>
+  <li>V řádku <b>Použít ceník</b> nechte nejnovější ceník, nebo vyberte starší. Poslední možnost stáhne nový ceník a rovnou ho použije.</li>
+  <li>Klikněte na <b>Vytvořit Excel</b>. Soubor se uloží do složky <b>Dokumenty / Urban Uhlir / output</b>; tlačítka <b>Otevřít v Excelu</b> a <b>Zobrazit ve složce</b> ho najdou za vás.</li>
+</ol>
+
+<h2>4. Instalace doplňku pro vyhledávání (jednou na každém počítači)</h2>
+<ol>
+  <li>Klikněte na <b>Nainstalovat doplněk</b>.</li>
+  <li><b>Mac:</b> pokud se počítač zeptá, zda smí aplikace přistupovat k datům jiných aplikací, klikněte na <b>Povolit</b>.</li>
+  <li>Pokud je Excel otevřený, úplně ho ukončete (Mac: <b>Cmd + Q</b>) a otevřete znovu.</li>
+</ol>
+
+<h2>5. Vyhledávání v Excelu</h2>
+<ol>
+  <li>Otevřete soubor vytvořený aplikací. Vpravo se otevře panel <b>Hledání produktů</b>. Pokud se Excel zeptá, zda doplňku důvěřovat, potvrďte to. Poprvé Excel ukáže bublinu s názvem doplňku: zavřete ji tlačítkem <b>Rozumím</b> (Got it).</li>
+  <li>Na listu <b>kalkulace</b> klikněte do řádku v tabulce produktů (pod nadpisy <b>kód</b> a <b>popis</b>). Panel ukáže, do kterého řádku se produkt vloží.</li>
+  <li>Do panelu napište název nebo kód. Slova mohou být v libovolném pořadí a bez háčků a čárek, například <b>zaves nalozeny</b>.</li>
+  <li>Na produkt klikněte, nebo ho vyberte šipkami <b>↑ ↓</b> a stiskněte <b>Enter</b>. Kód a popis se zapíší do řádku a ceny se doplní samy.</li>
+  <li>Produkt odstraníte tak, že v řádku vymažete buňky ve sloupcích B a C.</li>
+</ol>
+
+<h2>Když něco nefunguje</h2>
+<ol>
+  <li><b>Panel se neotevřel:</b> na kartě <b>Domů</b> klikněte na <b>Hledání produktů</b> (skupina Urban Uhlíř). Pokud tam tlačítko není, zopakujte krok 4 a Excel úplně ukončete a znovu otevřete.</li>
+  <li><b>Panel se nenačte:</b> zkontrolujte připojení k internetu a Excel ukončete a znovu otevřete.</li>
+  <li><b>Přihlášení do Démosu se nezdařilo:</b> v aplikaci klikněte na <b>Změnit…</b> a zadejte údaje znovu.</li>
+  <li><b>Panel píše, že chybí list nebo záhlaví:</b> panel pracuje se soubory vytvořenými touto aplikací. Pokud jste listy přejmenovali, nastavte jejich názvy pod tlačítkem ⚙ dole v panelu.</li>
+</ol>
+</section>
+
+<hr>
+
+<section id="en" lang="en">
+<h1>Démos katalog – instructions</h1>
+<p class="lang"><a href="#cs">Česká verze nahoře</a></p>
+<p>The app downloads the Démos price list, creates the kalkulace Excel workbook from it, and installs a product search panel into Excel. You need Excel (Microsoft 365, or Excel 2021 or newer) and an internet connection.</p>
+
+<h2>1. Start the app</h2>
+<ol>
+  <li><b>Mac:</b> unzip the downloaded file. Right-click the <b>Demos Katalog</b> app, choose <b>Open</b>, then <b>Open</b> again. This is only needed the first time; afterwards just double-click it. If the Mac asks whether the app may access the Documents folder, click <b>Allow</b>: it keeps the price lists and workbooks there.</li>
+  <li><b>Windows:</b> right-click the zip file and choose <b>Extract All</b>. Open the <b>Demos Katalog</b> folder and run <b>Demos Katalog.exe</b>. If “Windows protected your PC” appears, click <b>More info</b>, then <b>Run anyway</b>.</li>
+</ol>
+<p class="note">Switch the app's language at the top right (Čeština / English).</p>
+
+<h2>2. Download the price list</h2>
+<ol>
+  <li>Click <b>Download new price list</b>.</li>
+  <li>The first time, enter your demos24plus.com login. It is saved on your computer only.</li>
+  <li>Downloading takes several minutes; progress is shown at the bottom. <b>Show details</b> shows the full log.</li>
+</ol>
+
+<h2>3. Create the Excel workbook</h2>
+<ol>
+  <li>Under <b>Use price list</b>, keep the newest price list or choose an older one. The last choice downloads a new price list and uses it straight away.</li>
+  <li>Click <b>Create Excel workbook</b>. The file is saved in <b>Documents / Urban Uhlir / output</b>; <b>Open in Excel</b> and <b>Show in folder</b> find it for you.</li>
+</ol>
+
+<h2>4. Install the search add-in (once on each computer)</h2>
+<ol>
+  <li>Click <b>Install add-in</b>.</li>
+  <li><b>Mac:</b> if the computer asks whether the app may access data from other apps, click <b>Allow</b>.</li>
+  <li>If Excel is open, quit it completely (Mac: <b>Cmd + Q</b>) and open it again.</li>
+</ol>
+
+<h2>5. Search in Excel</h2>
+<ol>
+  <li>Open the workbook the app created. The <b>Product Search</b> panel opens on the right. If Excel asks whether to trust the add-in, confirm. The first time, Excel shows a bubble with the add-in's name: close it with <b>Got it</b>.</li>
+  <li>On the <b>kalkulace</b> tab, click a row in the product table (under the <b>kód</b> and <b>popis</b> headings). The panel shows which row the product will go into.</li>
+  <li>Type a name or code into the panel. Words can be in any order and without accents, for example <b>zaves nalozeny</b>.</li>
+  <li>Click a product, or choose it with <b>↑ ↓</b> and press <b>Enter</b>. The code and name go into the row and the prices fill in by themselves.</li>
+  <li>To remove a product, clear the cells in columns B and C of its row.</li>
+</ol>
+
+<h2>If something goes wrong</h2>
+<ol>
+  <li><b>The panel didn't open:</b> on the <b>Home</b> tab click <b>Product Search</b> (Urban Uhlíř group). If the button isn't there, repeat step 4 and quit and reopen Excel completely.</li>
+  <li><b>The panel doesn't load:</b> check the internet connection, then quit and reopen Excel.</li>
+  <li><b>Signing in to Démos failed:</b> click <b>Change…</b> in the app and enter the login again.</li>
+  <li><b>The panel says a tab or heading is missing:</b> the panel works with workbooks made by this app. If you renamed the tabs, set their names under ⚙ at the bottom of the panel.</li>
+</ol>
+</section>
+
+</main>
+</body>
+</html>

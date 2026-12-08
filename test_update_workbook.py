@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from unittest.mock import patch
 
+import excel_addin
 import make_template
 import update_workbook as app
 
@@ -30,7 +31,7 @@ SHARED = ['Old product', 'Vše', 'Kept elsewhere']
 
 
 def make_filled_workbook(path):
-    """A workbook laid out like Example Search Enabled.xlsm, with one old product."""
+    """A workbook laid out like the kalkulace template, with one old product and old macros."""
     header = inline('A1', 'Kategorie') + ''.join(
         inline(f'{app.excel_column(i)}1', h) for i, h in enumerate(HEADERS, 2))
     header += '<c r="P1"><f>COUNTA(D2:D100001)</f><v>1</v></c>'
@@ -49,11 +50,23 @@ def make_filled_workbook(path):
                       f'<workbook xmlns="{NS}" xmlns:r="{rel}"><sheets>'
                       '<sheet name="produkty" sheetId="1" r:id="rId1"/>'
                       '<sheet name="nastavení" sheetId="2" r:id="rId2"/></sheets>'
-                      '<calcPr calcId="1"/></workbook>')
+                      '<definedNames><definedName name="ProductEntry">kalkulace!$C$32:$C$81</definedName>'
+                      '</definedNames><calcPr calcId="1"/></workbook>')
+        book.writestr('[Content_Types].xml',
+                      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                      '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>'
+                      '<Override PartName="/xl/workbook.xml" '
+                      'ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>')
+        book.writestr('_rels/.rels',
+                      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                      'relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
         book.writestr('xl/_rels/workbook.xml.rels',
                       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                       '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
-                      '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>')
+                      '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>'
+                      '<Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2006/'
+                      'relationships/vbaProject" Target="vbaProject.bin"/></Relationships>')
         book.writestr('xl/worksheets/sheet1.xml', catalog)
         book.writestr('xl/worksheets/sheet2.xml', settings)
         book.writestr('xl/sharedStrings.xml', f'<sst xmlns="{NS}" count="4" uniqueCount="3">{strings}</sst>')
@@ -74,7 +87,7 @@ class UpdateWorkbookTests(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp())
         self.filled = self.folder / 'filled.xlsm'
         make_filled_workbook(self.filled)
-        self.template = self.folder / 'template.xlsm'
+        self.template = self.folder / 'template.xlsx'
         make_template.empty_copy(self.filled, self.template)
         self.csv = self.folder / 'combined.csv'
 
@@ -88,7 +101,7 @@ class UpdateWorkbookTests(unittest.TestCase):
     def test_fills_copy_groups_categories_and_keeps_other_parts(self):
         self.write_csv([self.row('Category 2', '11022', 'A & B'), self.row('Category 3', '007', 'C'),
                         self.row('Category 2', '11022R', 'D')])
-        output = self.folder / 'out.xlsm'
+        output = self.folder / 'out.xlsx'
         count, repeats, categories, added = app.update_workbook(self.template, self.csv, output)
 
         self.assertEqual((count, repeats), (3, 0))
@@ -97,7 +110,6 @@ class UpdateWorkbookTests(unittest.TestCase):
         with ZipFile(output) as book:
             catalog = cells(book, 'xl/worksheets/sheet1.xml')
             settings = cells(book, 'xl/worksheets/sheet2.xml')
-            self.assertEqual(book.read('xl/vbaProject.bin'), b'macros')
             self.assertIn('fullCalcOnLoad="1"', book.read('xl/workbook.xml').decode())
             sheet = book.read('xl/worksheets/sheet1.xml').decode()
         # Same-category rows stay together, in their original order.
@@ -114,7 +126,7 @@ class UpdateWorkbookTests(unittest.TestCase):
 
     def test_existing_category_is_not_added_twice(self):
         self.write_csv([self.row('Vše', '1', 'A')])
-        _, _, _, added = app.update_workbook(self.template, self.csv, self.folder / 'out.xlsm')
+        _, _, _, added = app.update_workbook(self.template, self.csv, self.folder / 'out.xlsx')
         self.assertEqual(added, [])
 
     def test_mismatched_columns_create_no_output(self):
@@ -124,19 +136,77 @@ class UpdateWorkbookTests(unittest.TestCase):
         rows[0][3] = 'Wrong'
         with self.csv.open('w', encoding='utf-8-sig', newline='') as handle:
             csv.writer(handle).writerows(rows)
-        output = self.folder / 'out.xlsm'
+        output = self.folder / 'out.xlsx'
         with self.assertRaises(RuntimeError):
             app.update_workbook(self.template, self.csv, output)
         self.assertFalse(output.exists())
 
     def test_never_overwrites_output(self):
         self.write_csv([self.row('Category 2', '1', 'A')])
-        output = self.folder / 'out.xlsm'
+        output = self.folder / 'out.xlsx'
         output.write_bytes(b'keep')
         with self.assertRaises(FileExistsError):
             app.update_workbook(self.template, self.csv, output)
         self.assertEqual(output.read_bytes(), b'keep')
 
+
+
+class PlainWorkbookTests(unittest.TestCase):
+    """Outputs are macro-free .xlsx files; workbooks (not templates) open the search panel."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.filled = self.folder / 'filled.xlsm'
+        make_filled_workbook(self.filled)
+        self.csv = self.folder / 'combined.csv'
+        with self.csv.open('w', encoding='utf-8-sig', newline='') as handle:
+            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', '1', 'G', '5', 'Real', *[''] * 8]])
+
+    def parts(self, path):
+        with ZipFile(path) as book:
+            return {name: book.read(name).decode('utf-8', 'replace') for name in book.namelist()}
+
+    def test_workbook_from_a_macro_template_has_no_macros_and_opens_the_panel(self):
+        output = self.folder / 'out.xlsx'
+        app.update_workbook(self.filled, self.csv, output)
+        parts = self.parts(output)
+        self.assertNotIn('xl/vbaProject.bin', parts)
+        self.assertNotIn('vbaProject', parts['[Content_Types].xml'] + parts['xl/_rels/workbook.xml.rels'])
+        self.assertIn(excel_addin.XLSX_MAIN, parts['[Content_Types].xml'])
+        self.assertIn('webextensiontaskpanes', parts['_rels/.rels'])
+        addin_id, version = excel_addin.manifest_info(excel_addin.hosted_manifest())
+        reference = parts['xl/webextensions/webextension1.xml']
+        self.assertIn(f'<we:reference id="{addin_id}" version="{version}"', reference)
+        self.assertIn('Office.AutoShowTaskpaneWithDocument', reference)
+        for name, xml in parts.items():
+            ET.fromstring(xml)
+
+    def test_building_again_from_a_workbook_with_the_panel_does_not_duplicate_it(self):
+        first, second = self.folder / 'first.xlsx', self.folder / 'second.xlsx'
+        app.update_workbook(self.filled, self.csv, first)
+        app.update_workbook(first, self.csv, second)
+        parts = self.parts(second)
+        self.assertEqual(parts['[Content_Types].xml'].count('/xl/webextensions/webextension1.xml'), 1)
+        self.assertEqual(parts['_rels/.rels'].count('webextensiontaskpanes'), 1)
+
+    def test_template_has_no_macros_panel_old_name_or_saved_path(self):
+        template = self.folder / 'template.xlsx'
+        make_template.make_template(self.filled, template)
+        parts = self.parts(template)
+        self.assertFalse([name for name in parts if 'vbaProject' in name or 'webextension' in name])
+        self.assertNotIn('ProductEntry', parts['xl/workbook.xml'])
+        self.assertNotIn('definedNames', parts['xl/workbook.xml'])
+
+    def test_default_output_is_xlsx_and_never_an_existing_file(self):
+        first = app.default_output(self.filled, self.folder)
+        self.assertEqual((first.parent.name, first.suffix), ('output', '.xlsx'))
+        self.assertTrue(first.name.startswith('filled 20'))
+        first.parent.mkdir()
+        first.write_bytes(b'x')
+        second = app.default_output(self.filled, self.folder)
+        self.assertNotEqual(first, second)
+        second.write_bytes(b'x')
+        self.assertNotIn(app.default_output(self.filled, self.folder), (first, second))
 
 
 class RepeatTests(unittest.TestCase):
@@ -155,7 +225,7 @@ class RepeatTests(unittest.TestCase):
 class TemplateTests(unittest.TestCase):
     def test_empty_copy_keeps_layout_and_prunes_strings(self):
         folder = Path(tempfile.mkdtemp())
-        filled, empty = folder / 'filled.xlsm', folder / 'empty.xlsm'
+        filled, empty = folder / 'filled.xlsm', folder / 'empty.xlsx'
         make_filled_workbook(filled)
         removed = make_template.empty_copy(filled, empty)
         self.assertEqual(removed, 1)  # "Old product" was only used by produkty.
@@ -164,7 +234,7 @@ class TemplateTests(unittest.TestCase):
             settings = cells(book, 'xl/worksheets/sheet2.xml')
             self.assertEqual(app.shared_strings(book), ['Vše', 'Kept elsewhere'])
             sheet = book.read('xl/worksheets/sheet1.xml').decode()
-            self.assertEqual(book.read('xl/vbaProject.bin'), b'macros')
+            self.assertNotIn('xl/vbaProject.bin', book.namelist())
         self.assertEqual((settings['A2'], settings['B4']), ('Vše', 'Kept elsewhere'))
         self.assertEqual((catalog['O2'], catalog['P3'], catalog['P1']), ('Status', '7', 'formula'))
         self.assertIn('<c r="A2" s="5"/>', sheet)
@@ -172,7 +242,7 @@ class TemplateTests(unittest.TestCase):
 
     def test_template_gets_sample_products_which_real_data_replaces(self):
         folder = Path(tempfile.mkdtemp())
-        filled, template = folder / 'filled.xlsm', folder / 'template.xlsm'
+        filled, template = folder / 'filled.xlsm', folder / 'template.xlsx'
         make_filled_workbook(filled)
         removed, samples = make_template.make_template(filled, template)
         self.assertEqual((removed, samples), (1, 20))
@@ -186,7 +256,7 @@ class TemplateTests(unittest.TestCase):
         source = folder / 'combined.csv'
         with source.open('w', encoding='utf-8-sig', newline='') as handle:
             csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', '1', 'G', '5', 'Real', *[''] * 8]])
-        output = folder / 'out.xlsm'
+        output = folder / 'out.xlsx'
         _, _, _, added = app.update_workbook(template, source, output)
         self.assertEqual(added, [])  # The sample data already listed the categories.
         with ZipFile(output) as book:
@@ -203,7 +273,7 @@ class TemplateTests(unittest.TestCase):
             csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', *['1'] * 12]])
         with patch.object(app, 'TEMPLATE_MAX_PRODUCTS', 0), \
              self.assertRaisesRegex(RuntimeError, 'looks like a filled workbook'):
-            app.update_workbook(filled, source, folder / 'out.xlsm')
+            app.update_workbook(filled, source, folder / 'out.xlsx')
 
 
 if __name__ == '__main__':

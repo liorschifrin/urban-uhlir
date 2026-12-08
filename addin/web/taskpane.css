@@ -73,8 +73,53 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 code { font: 11.5px ui-monospace, Menlo, Consolas, monospace; }
 
 footer {
-  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 11px;
 }
+footer #hint { flex: 1; }
+#gear {
+  padding: 2px 6px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+#gear:hover, #gear[aria-expanded="true"] { color: var(--fg); background: var(--hover); border-color: var(--line); }
+
+.settings {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.settings[hidden] { display: none; }
+.settings label { display: grid; grid-template-columns: 7.5em 1fr; align-items: center; gap: 8px; color: var(--muted); }
+.settings input, .settings select {
+  min-width: 0;
+  padding: 4px 6px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.settings .save { display: flex; align-items: center; gap: 8px; }
+.settings button {
+  padding: 4px 12px;
+  font: inherit;
+  color: #fff;
+  background: #107c41;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+#settingsNote { color: var(--muted); }

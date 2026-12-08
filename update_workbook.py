@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Copy the product-search workbook and replace its produkty tab with a combined CSV.
+"""Copy the kalkulace workbook and replace its produkty tab with a combined CSV.
 
 The template is never modified. Only the produkty rows, the category list on
-nastavení and a recalculate-on-open flag change; macros, formulas, formatting,
-validation and other sheets are copied unchanged.
+nastavení and a recalculate-on-open flag change; formulas, formatting,
+validation and other sheets are copied unchanged. The copy is always a plain
+.xlsx: macros are left out, and the search add-in's panel opens with the file.
 """
 import argparse
 import csv
@@ -13,21 +14,23 @@ import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import excel_addin
+
 # --------------------------- EDIT THESE SETTINGS ---------------------------
-TEMPLATE = Path(__file__).resolve().with_name('excel') / 'Example Search Enabled.xlsm'
-OUTPUT_FILENAME = 'output/{workbook}_{timestamp}{extension}'  # Relative to the current folder.
+TEMPLATE = Path(__file__).resolve().with_name('excel') / 'Kalkulace.xlsx'
+OUTPUT_FILENAME = 'output/{workbook} {timestamp}.xlsx'  # Relative to the current folder.
 CATALOG_SHEET = 'produkty'
 CATEGORY_LIST_SHEET = 'nastavení'
 CATEGORY_LIST_FIRST_ROW = 3   # nastavení!A2 holds "Vše"; real categories start below it.
 CATEGORY_LIST_LAST_ROW = 60   # The kalkulace dropdown reads nastavení!A2:A60.
 CATALOG_COLUMNS = 13          # produkty A..M: Kategorie + the first 12 CSV columns.
 CODE_COLUMN, NAME_COLUMN = 4, 5  # produkty D (Cislo_zbozi2) and E (Nazev_sortimentu).
-# Templates hold a few sample products so the search macro can be tried in them.
+# Templates hold a few sample products so the search panel can be tried in them.
 # More than this means a filled workbook, which must not be used as a template.
 TEMPLATE_MAX_PRODUCTS = 200
 # The CSV's Category labels written into produkty column A. Unlisted labels are kept as-is.
@@ -251,10 +254,11 @@ def recalculate_on_open(xml):
     return xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>')
 
 
-def update_workbook(template, csv_path, destination, progress=None):
+def update_workbook(template, csv_path, destination, progress=None, panel=True):
     """Write a filled copy of template to destination and return a short summary.
 
-    progress(fraction, text), if given, is called as each stage starts.
+    progress(fraction, text), if given, is called as each stage starts. With
+    panel=False the copy has no reference to the search add-in (for templates).
     """
     progress = progress or (lambda fraction, text: None)
     progress(0.0, 'Reading the CSV')
@@ -288,7 +292,12 @@ def update_workbook(template, csv_path, destination, progress=None):
                 updated.comment = original.comment
                 for item in original.infolist():
                     content = changed.get(item.filename)
-                    updated.writestr(item, content.encode('utf-8') if content else original.read(item.filename))
+                    part = excel_addin.convert_part(
+                        item.filename, content.encode('utf-8') if content else original.read(item.filename), panel)
+                    if part is not None:
+                        updated.writestr(item, part)
+                for name, part in (excel_addin.panel_parts() if panel else {}).items():
+                    updated.writestr(name, part)
             staged.seek(0)
             with destination.open('xb') as handle:
                 shutil.copyfileobj(staged, handle)
@@ -297,9 +306,13 @@ def update_workbook(template, csv_path, destination, progress=None):
 
 def default_output(template, folder='.'):
     """Where a new filled copy goes: OUTPUT_FILENAME, relative to folder."""
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    return Path(folder) / OUTPUT_FILENAME.format(workbook=Path(template).stem, timestamp=stamp,
-                                                 extension=Path(template).suffix)
+    stamp = datetime.now().strftime('%Y-%m-%d %H.%M')
+    path = Path(folder) / OUTPUT_FILENAME.format(workbook=Path(template).stem, timestamp=stamp)
+    number = 2
+    while path.exists():   # A second workbook in the same minute.
+        path = path.with_name(f'{path.stem.split(" (")[0]} ({number}){path.suffix}')
+        number += 1
+    return path
 
 
 def catalog_product_count(template):
@@ -326,8 +339,8 @@ def main():
     if not args.template.is_file() or args.template.suffix.lower() not in ('.xlsx', '.xlsm'):
         raise RuntimeError(f'Template not found or not .xlsx/.xlsm: {args.template}')
     output = args.output or default_output(args.template)
-    if output.suffix.lower() != args.template.suffix.lower():
-        raise RuntimeError('The output must keep the template extension, or macros are lost.')
+    if output.suffix.lower() != '.xlsx':
+        raise RuntimeError('The output must end in .xlsx.')
     if output.exists():
         raise RuntimeError(f'Output already exists: {output}')
     count, repeats, categories, added = update_workbook(args.template, args.csv, output)

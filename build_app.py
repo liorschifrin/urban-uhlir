@@ -20,8 +20,11 @@ if __name__ == '__main__':
         '--windowed',            # No terminal window; a .app bundle on Mac.
         '--noconfirm',
         '--clean',
-        # Templates and the sample products ship inside the app; on first launch the
-        # templates are copied to Documents/Urban Uhlir/Templates.
+        # The template and the sample products ship inside the app; on first launch the
+        # template is copied to Documents/Urban Uhlir/Templates.
         '--add-data', f'excel{os.pathsep}excel',
+        # The add-in's manifest (installed by the "Install add-in" button) and the window icon.
+        '--add-data', f'addin/manifest.xml{os.pathsep}addin',
+        '--add-data', f'addin/web/assets/icon-128.png{os.pathsep}addin/web/assets',
         '--osx-bundle-identifier', 'com.urbanuhlir.demoskatalog',
     ])

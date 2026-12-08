@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Desktop app: download the Démos price list and build the product-search workbook.
+"""Desktop app: download the Démos price list, create the kalkulace workbook,
+install the Excel search add-in. Czech and English.
 
-Run with `python app.py`, or `python app.py --dev` for the developer tools
-(all download runs, any CSV or template, VBA export, tests). Dev mode can also
-be switched on from the View menu.
+Run with `python app.py`.
 """
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import queue
@@ -21,12 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont, messagebox, ttk
 
 from dotenv import dotenv_values, set_key
 
 import download_categories
-import make_template
+import excel_addin
 import update_workbook
 
 APP_NAME = 'Démos katalog'
@@ -35,15 +33,175 @@ SOURCE = Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, '_MEIPASS', SOURCE))
 # The packaged app keeps downloads and workbooks in Documents; from source, in the repo.
 DATA = Path.home() / 'Documents' / 'Urban Uhlir' if FROZEN else SOURCE
-# Templates: excel/ in the repo. The packaged app copies the ones it ships with into
-# Documents/Urban Uhlir/Templates, where users can open, copy and change them.
+# The template: excel/ in the repo. The packaged app copies the one it ships with into
+# Documents/Urban Uhlir/Templates, where the user can open and change it.
 TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
 BUNDLED_TEMPLATES = BUNDLE / 'excel'
-DEFAULT_TEMPLATE_NAME = 'Example Search Enabled.xlsm'
+TEMPLATE_NAME = 'Kalkulace.xlsx'
+ICON = BUNDLE / 'addin' / 'web' / 'assets' / 'icon-128.png'
 SETTINGS_FILE = DATA / 'settings.json'
 ENV_FILE = DATA / '.env'
 RUN_PREFIX = 'Demos_recursive_'
-RECENT_WORKBOOKS = 8
+NEW_DOWNLOAD = 'new'                    # The "download a new price list first" choice.
+LANGUAGES = {'cs': 'Čeština', 'en': 'English'}
+
+# ----------------------------------- texts -----------------------------------
+# key: (Czech, English)
+TEXT = {
+    'heading': ('Ceník Démos pro kalkulace', 'Démos price list for kalkulace'),
+    'language': ('Jazyk', 'Language'),
+    'ready': ('Připraveno.', 'Ready.'),
+    'done': ('Hotovo.', 'Done.'),
+    'details_show': ('Zobrazit podrobnosti', 'Show details'),
+    'details_hide': ('Skrýt podrobnosti', 'Hide details'),
+    'yes_open': ('Otevřít', 'Open'),
+    'cancel': ('Zrušit', 'Cancel'),
+    'save': ('Uložit', 'Save'),
+
+    # 1. download
+    'download_title': ('1. Ceník z Démosu', '1. Price list from Démos'),
+    'download_none': ('Zatím není stažený žádný ceník.', 'No price list has been downloaded yet.'),
+    'download_latest': ('Poslední stažený ceník: {when} · {rows} položek',
+                        'Latest price list: {when} · {rows} items'),
+    'download_button': ('Stáhnout nový ceník', 'Download new price list'),
+    'download_stop': ('Zastavit stahování', 'Stop download'),
+    'download_hint': ('Stažení trvá několik minut.', 'Downloading takes several minutes.'),
+    'login_set': ('Přihlášení do Démosu: {user}', 'Démos login: {user}'),
+    'login_missing': ('Přihlášení do Démosu: zatím není zadané', 'Démos login: not set yet'),
+    'login_change': ('Změnit…', 'Change…'),
+    'missing_note': ('⚠ V ceníku chybí {n} kategorií, které se nepodařilo stáhnout.',
+                     '⚠ {n} categories could not be downloaded and are missing.'),
+    'newer_unused': ('Novější stahování ({when}) nebylo dokončeno, proto se nepoužije.',
+                     'A newer download ({when}) did not finish, so it is not used.'),
+
+    # 2. workbook
+    'excel_title': ('2. Excel s ceníkem', '2. Excel workbook with the price list'),
+    'excel_source': ('Použít ceník:', 'Use price list:'),
+    'choice_run': ('{when} · {rows} položek', '{when} · {rows} items'),
+    'choice_newest': (' (nejnovější)', ' (newest)'),
+    'choice_missing': (' · chybí {n} kategorií', ' · {n} categories missing'),
+    'choice_new': ('Stáhnout nový ceník a použít ho', 'Download a new price list and use it'),
+    'excel_button': ('Vytvořit Excel', 'Create Excel workbook'),
+    'excel_last': ('Poslední vytvořený soubor: {name}', 'Last workbook created: {name}'),
+    'excel_none': ('Zatím nebyl vytvořen žádný soubor.', 'No workbook has been created yet.'),
+    'excel_open': ('Otevřít v Excelu', 'Open in Excel'),
+    'excel_reveal': ('Zobrazit ve složce', 'Show in folder'),
+
+    # 3. add-in
+    'addin_title': ('3. Vyhledávání produktů v Excelu', '3. Product search in Excel'),
+    'addin_about': ('Doplněk přidá do Excelu panel, ve kterém vyhledáte produkt a vložíte ho do kalkulace. '
+                    'Instaluje se jen jednou na každém počítači.',
+                    'The add-in adds a panel to Excel where you search for a product and insert it into '
+                    'kalkulace. Install it once on each computer.'),
+    'addin_yes': ('✓ Doplněk je nainstalován.', '✓ The add-in is installed.'),
+    'addin_no': ('Doplněk zatím není nainstalován.', 'The add-in is not installed yet.'),
+    'addin_button': ('Nainstalovat doplněk', 'Install add-in'),
+    'addin_again': ('Nainstalovat znovu', 'Install again'),
+
+    # status and progress
+    's_downloading': ('Stahuji ceník (trvá to několik minut)', 'Downloading the price list (takes several minutes)'),
+    's_building': ('Vytvářím Excel', 'Creating the workbook'),
+    's_installing': ('Instaluji doplněk do Excelu', 'Installing the add-in into Excel'),
+    'mac_allow': ('Pokud se Mac zeptá, zda smí aplikace přistupovat k datům jiných aplikací, klikněte na Povolit.',
+                  'If the Mac asks whether the app may access data from other apps, click Allow.'),
+    's_stopped': ('Stahování zastaveno. Co se už stáhlo, zůstává uložené.',
+                  'Download stopped. What was already downloaded is kept.'),
+    's_downloaded': ('Ceník je stažený: {rows} položek.', 'Price list downloaded: {rows} items.'),
+    's_created': ('Vytvořen soubor {name} ({count} produktů).', 'Created {name} ({count} products).'),
+    's_failed': ('Nepodařilo se: {error}', 'Failed: {error}'),
+    'p_signing_in': ('Přihlašuji se do Démosu', 'Signing in to Démos'),
+    'p_downloading': ('Stahuji: {name}', 'Downloading: {name}'),
+    'p_combining': ('Spojuji stažené soubory', 'Combining the downloaded files'),
+    'p_reading': ('Čtu ceník', 'Reading the price list'),
+    'p_filling': ('Vyplňuji list produkty', 'Filling the produkty tab'),
+    'p_saving': ('Ukládám soubor', 'Saving the workbook'),
+
+    # dialogs
+    'login_dialog': ('Přihlášení do Démosu', 'Démos login'),
+    'login_about': ('Vaše přihlašovací údaje na demos24plus.com. Uloží se jen v tomto počítači.',
+                    'Your demos24plus.com login. It is saved on this computer only.'),
+    'login_user': ('Uživatelské jméno', 'Username'),
+    'login_password': ('Heslo', 'Password'),
+    'q_incomplete': ('V ceníku z {when} chybí {n} kategorií, které se nepodařilo stáhnout.\n\n'
+                     'Vytvořit Excel i tak?',
+                     'The price list from {when} is missing {n} categories that could not be downloaded.\n\n'
+                     'Create the workbook anyway?'),
+    'm_download_empty': ('Nepodařilo se stáhnout žádné produkty. Podrobnosti zobrazíte tlačítkem dole.',
+                         'No products could be downloaded. Use the button below to see the details.'),
+    'm_download_missing': ('Ceník je stažený ({rows} položek), ale chybí {n} kategorií, '
+                           'které se nepodařilo stáhnout.',
+                           'The price list was downloaded ({rows} items), but {n} categories could not be '
+                           'downloaded and are missing.'),
+    'q_open': ('Soubor {name} je vytvořen: {count} produktů v {categories} kategoriích.\n\n'
+               'Otevřít ho teď v Excelu?',
+               '{name} was created: {count} products in {categories} categories.\n\nOpen it in Excel now?'),
+    'q_install_first': ('Doplněk pro vyhledávání ještě není v Excelu nainstalován. Bez něj se v souboru '
+                        'panel pro hledání nezobrazí.\n\nNainstalovat ho teď?',
+                        'The search add-in is not installed in Excel yet. Without it the workbook will not '
+                        'show the search panel.\n\nInstall it now?'),
+    'addin_done': ('Doplněk je nainstalován.\n\nSoubory vytvořené touto aplikací otevřou panel pro hledání '
+                   'samy. Panel najdete také na kartě Domů pod tlačítkem „Hledání produktů“.',
+                   'The add-in is installed.\n\nWorkbooks created by this app open the search panel by '
+                   'themselves. You can also open it from the “Product Search” button on the Home tab.'),
+    'addin_restart': ('\n\nExcel je teď spuštěný: úplně ho ukončete a otevřete znovu, aby se doplněk načetl.',
+                      '\n\nExcel is open now: quit it completely and open it again so it loads the add-in.'),
+    'addin_no_excel': ('V tomto počítači zatím nebyl spuštěn Excel. Otevřete jednou Excel, zavřete ho '
+                       'a zkuste to znovu.',
+                       'Excel has not been opened on this computer yet. Open Excel once, close it and try again.'),
+    'addin_manual': ('Počítač nedovolil doplněk nainstalovat automaticky.\n\nOtevřel jsem dvě složky: '
+                     'přetáhněte soubor\n{file}\ndo složky\n{folder}\na potom ukončete a znovu otevřete Excel.',
+                     'This computer did not allow the automatic install.\n\nTwo folders are now open: drag '
+                     'the file\n{file}\ninto the folder\n{folder}\nthen quit Excel and open it again.'),
+    'q_restore': ('Nahradit šablonu původní verzí dodanou s aplikací?\n\nVaše úpravy šablony se ztratí.',
+                  'Replace the template with the original that came with the app?\n\n'
+                  'Your changes to the template will be lost.'),
+    'restored': ('Šablona je obnovena.', 'The template was restored.'),
+
+    # menu
+    'menu': ('Pokročilé', 'Advanced'),
+    'menu_login': ('Změnit přihlášení do Démosu…', 'Change Démos login…'),
+    'menu_template': ('Otevřít šablonu Excelu', 'Open the Excel template'),
+    'menu_restore': ('Obnovit původní šablonu…', 'Restore the original template…'),
+    'menu_data': ('Otevřít složku s daty', 'Open the data folder'),
+    'menu_run': ('Otevřít složku posledního stahování', 'Open the latest download folder'),
+
+    # errors
+    'e_login': ('Přihlášení do Démosu se nezdařilo. Zkontrolujte uživatelské jméno a heslo.',
+                'Signing in to Démos failed. Check the username and password.'),
+    'e_network': ('Nepodařilo se připojit k Démosu. Zkontrolujte připojení k internetu a zkuste to znovu.',
+                  'Could not connect to Démos. Check the internet connection and try again.'),
+    'e_template_filled': ('Šablona obsahuje celý ceník místo několika ukázkových produktů. '
+                          'Použijte Pokročilé → Obnovit původní šablonu.',
+                          'The template holds a whole price list instead of a few sample products. '
+                          'Use Advanced → Restore the original template.'),
+    'e_template_missing': ('Šablona Excelu nebyla nalezena. Použijte Pokročilé → Obnovit původní šablonu.',
+                           'The Excel template was not found. Use Advanced → Restore the original template.'),
+    'e_generic': ('Něco se nepovedlo.\n\n{detail}', 'Something went wrong.\n\n{detail}'),
+}
+
+# What the scripts report as progress -> the key of its translation.
+PROGRESS = {
+    'Combining the downloaded files': 'p_combining',
+    'Reading the CSV': 'p_reading',
+    'Filling the produkty tab': 'p_filling',
+    'Saving the workbook': 'p_saving',
+}
+
+
+def tr(lang, key, **values):
+    """The text for key in lang ('cs' or 'en'), with {placeholders} filled in."""
+    return TEXT[key][0 if lang == 'cs' else 1].format(**values)
+
+
+def friendly_time(when, lang='en'):
+    if lang == 'cs':
+        return f'{when.day}. {when.month}. {when.year} {when:%H:%M}'
+    return when.strftime('%d %b %Y, %H:%M')
+
+
+def friendly_number(number, lang='en'):
+    text = f'{number:,}'
+    return text.replace(',', ' ') if lang == 'cs' else text   # Czech groups thousands with a space
 
 
 # ------------------------------- data helpers -------------------------------
@@ -60,15 +218,9 @@ class DownloadRun:
     report: dict
 
     @property
-    def problems(self):
-        notes = []
-        if self.interrupted:
-            notes.append('the download was stopped before finishing')
-        if self.missing:
-            notes.append(f'{self.missing} categor{"y" if self.missing == 1 else "ies"} could not be downloaded')
-        if self.csv is None:
-            notes.append('no products were downloaded')
-        return notes
+    def complete(self):
+        """Finished with products. Some categories may still be missing (see `missing`)."""
+        return self.csv is not None and not self.interrupted
 
 
 def run_time(folder):
@@ -103,32 +255,25 @@ def read_run(folder):
                        interrupted=bool(report.get('interrupted')), report=report)
 
 
-def find_runs(root=DATA):
+def find_runs(root=None):
     """All download runs under root, newest first."""
-    runs = [read_run(f) for f in root.glob(RUN_PREFIX + '*') if f.is_dir()]
+    runs = [read_run(f) for f in (root or DATA).glob(RUN_PREFIX + '*') if f.is_dir()]
     return sorted((r for r in runs if r), key=lambda r: r.when, reverse=True)
 
 
-def recent_workbooks(root=DATA, limit=RECENT_WORKBOOKS):
-    folder = root / Path(update_workbook.OUTPUT_FILENAME).parent
-    files = [p for p in folder.glob('*.xls[xm]') if not p.name.startswith('~$')]
-    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+def newest_workbook(root=None):
+    """The most recently created workbook, or None."""
+    folder = (root or DATA) / Path(update_workbook.OUTPUT_FILENAME).parent
+    return max(folder.glob(f'{Path(TEMPLATE_NAME).stem} *.xlsx'), key=lambda p: p.stat().st_mtime, default=None)
 
 
-def list_templates():
-    """Template workbooks in the templates folder (not Excel's ~$ lock files)."""
-    return sorted((p for p in TEMPLATES.glob('*.xls[xm]') if not p.name.startswith('~$')),
-                  key=lambda p: p.name.casefold())
-
-
-def install_templates():
-    """Packaged app: copy shipped templates the user doesn't have yet. Never overwrites."""
-    if TEMPLATES.resolve() == BUNDLED_TEMPLATES.resolve():
-        return
-    TEMPLATES.mkdir(parents=True, exist_ok=True)
-    for template in BUNDLED_TEMPLATES.glob('*.xls[xm]'):
-        if not (TEMPLATES / template.name).exists():
-            shutil.copy2(template, TEMPLATES / template.name)
+def install_template():
+    """Packaged app: copy the shipped template if the user has none. Never overwrites."""
+    target = TEMPLATES / TEMPLATE_NAME
+    if TEMPLATES.resolve() != BUNDLED_TEMPLATES.resolve() and not target.exists():
+        TEMPLATES.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BUNDLED_TEMPLATES / TEMPLATE_NAME, target)
+    return target
 
 
 def load_settings():
@@ -147,28 +292,6 @@ def save_settings(**changes):
         pass  # Remembering the choice is a convenience only.
 
 
-def template_status(path):
-    """(ok, text) describing whether path can be used as a template."""
-    if not path or not path.is_file():
-        return False, 'No template selected' if not path else 'File not found'
-    try:
-        with update_workbook.ZipFile(path) as book:
-            has_macros = 'xl/vbaProject.bin' in book.namelist()
-        count = update_workbook.catalog_product_count(path)
-    except Exception as error:
-        return False, f'Cannot read workbook: {error}'
-    if count > update_workbook.TEMPLATE_MAX_PRODUCTS:
-        return False, (f'Has {count:,} products, so it looks like a filled workbook, not a template. '
-                       'Developer mode → Reset sample data fixes it.')
-    products = f'{count} sample products' if count else 'no sample products'
-    return True, f'Ready: {products}' + (', macros included' if has_macros else ', but it has NO macros')
-
-
-def safe_name(text):
-    """A file name from user input: no folder separators or characters Windows forbids."""
-    return ''.join(c for c in text.strip() if c not in '\\/:*?"<>|').strip(' .')
-
-
 def read_login():
     """Username and password from .env, falling back to environment variables."""
     values = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}
@@ -184,6 +307,14 @@ def save_login(username, password):
     set_key(ENV_FILE, 'DEMOS_PASSWORD', password)
     if os.name != 'nt':
         ENV_FILE.chmod(0o600)
+
+
+def addin_installed():
+    """Is the add-in installed for this user? On a Mac the app remembers its own install,
+    because looking into Excel's folder makes macOS ask for permission."""
+    if os.name == 'nt':
+        return excel_addin.installed_on_windows()
+    return bool(load_settings().get('addin_installed'))
 
 
 def open_path(path):
@@ -209,18 +340,23 @@ def reveal(path):
         open_path(path.parent)
 
 
-def run_problems(run):
-    """Short problem summary for tables: e.g. "stopped, 8 missing"."""
-    parts = (['stopped'] if run.interrupted else []) + ([f'{run.missing} missing'] if run.missing else [])
-    return ', '.join(parts) if run.csv else 'no products'
-
-
-def friendly_time(when):
-    return when.strftime('%d %b %Y, %H:%M')
+def error_key(error):
+    """The TEXT key that explains a known error, or None for an unexpected one."""
+    text = str(error)
+    kind = type(error)
+    if 'Login was not confirmed' in text or 'Login expired' in text:
+        return 'e_login'
+    if kind.__module__.split('.')[0] in ('requests', 'urllib3', 'socket') or isinstance(error, (ConnectionError, TimeoutError)):
+        return 'e_network'
+    if 'looks like a filled workbook' in text:
+        return 'e_template_filled'
+    if isinstance(error, FileNotFoundError) and TEMPLATE_NAME in text:
+        return 'e_template_missing'
+    return None
 
 
 class QueueWriter:
-    """Stands in for sys.stdout so the scripts' print() output reaches the log panel."""
+    """Stands in for sys.stdout so the scripts' print() output reaches the details panel."""
 
     def __init__(self, messages, original):
         self.messages, self.original = messages, original
@@ -238,71 +374,30 @@ class QueueWriter:
 
 # ----------------------------------- GUI ------------------------------------
 
-class Tooltip:
-    """A small explanation that appears after hovering over a widget for half a second."""
-
-    def __init__(self, widget, text, delay=500):
-        self.widget, self.text, self.delay = widget, text, delay
-        self.window = self.pending = None
-        widget.bind('<Enter>', self.schedule, add='+')
-        widget.bind('<Leave>', self.hide, add='+')
-        widget.bind('<ButtonPress>', self.hide, add='+')
-
-    def schedule(self, _=None):
-        self.hide()
-        self.pending = self.widget.after(self.delay, self.show)
-
-    def show(self):
-        self.pending = None
-        x = self.widget.winfo_rootx() + 12
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
-        self.window = tk.Toplevel(self.widget)
-        self.window.wm_overrideredirect(True)
-        tk.Label(self.window, text=self.text, justify='left', wraplength=320, padx=8, pady=5,
-                 background='#ffffe0', foreground='black', relief='solid', borderwidth=1).pack()
-        # Buttons on the right of the window: end the tip at the button's right edge.
-        self.window.update_idletasks()
-        right = self.widget.winfo_rootx() + self.widget.winfo_width()
-        x = max(4, min(x, right - self.window.winfo_reqwidth()))
-        self.window.wm_geometry(f'+{x}+{y}')
-
-    def hide(self, _=None):
-        if self.pending:
-            self.widget.after_cancel(self.pending)
-            self.pending = None
-        if self.window:
-            self.window.destroy()
-            self.window = None
-
-
-def tip(widget, text):
-    Tooltip(widget, text)
-    return widget
-
-
 class LoginDialog(tk.Toplevel):
-    def __init__(self, parent, username=''):
+    def __init__(self, parent, lang, username=''):
         super().__init__(parent)
-        self.title('Démos login')
+        text = lambda key: tr(lang, key)
+        self.title(text('login_dialog'))
         self.resizable(False, False)
         self.transient(parent)
         self.result = None
         frame = ttk.Frame(self, padding=16)
         frame.grid(sticky='nsew')
-        ttk.Label(frame, text='Your demos24plus.com login. It is saved on this computer only.',
-                  wraplength=320).grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        ttk.Label(frame, text=text('login_about'), wraplength=340).grid(row=0, column=0, columnspan=2,
+                                                                         sticky='w', pady=(0, 12))
         self.username = tk.StringVar(value=username)
         self.password = tk.StringVar()
-        ttk.Label(frame, text='Username').grid(row=1, column=0, sticky='w', pady=4)
+        ttk.Label(frame, text=text('login_user')).grid(row=1, column=0, sticky='w', pady=4, padx=(0, 8))
         user_entry = ttk.Entry(frame, textvariable=self.username, width=30)
         user_entry.grid(row=1, column=1, pady=4)
-        ttk.Label(frame, text='Password').grid(row=2, column=0, sticky='w', pady=4)
+        ttk.Label(frame, text=text('login_password')).grid(row=2, column=0, sticky='w', pady=4, padx=(0, 8))
         password_entry = ttk.Entry(frame, textvariable=self.password, show='•', width=30)
         password_entry.grid(row=2, column=1, pady=4)
         buttons = ttk.Frame(frame)
         buttons.grid(row=3, column=0, columnspan=2, sticky='e', pady=(12, 0))
-        ttk.Button(buttons, text='Cancel', command=self.destroy).pack(side='right')
-        ttk.Button(buttons, text='Save', command=self.save, default='active').pack(side='right', padx=(0, 8))
+        ttk.Button(buttons, text=text('cancel'), command=self.destroy).pack(side='right')
+        ttk.Button(buttons, text=text('save'), command=self.save, default='active').pack(side='right', padx=(0, 8))
         self.bind('<Return>', lambda _: self.save())
         self.bind('<Escape>', lambda _: self.destroy())
         (password_entry if username else user_entry).focus_set()
@@ -316,234 +411,289 @@ class LoginDialog(tk.Toplevel):
 
 
 class App(ttk.Frame):
-    def __init__(self, root, dev=False):
-        super().__init__(root, padding=12)
+    WRAP = 520   # Width of wrapped text, in pixels.
+    BUSY_TEXT = {'download': 's_downloading', 'build': 's_building', 'install': 's_installing'}
+
+    def __init__(self, root):
+        super().__init__(root, padding=16)
         self.root = root
         self.messages = queue.Queue()
-        self.busy = False
+        self.busy = False               # False, 'download', 'build' or 'install'
         self.started_at = None
-        self.task = None            # Identifies the running task; results of an abandoned one are ignored.
+        self.percent = None
+        self.task = None                # Identifies the running task; results of an abandoned one are ignored.
         self.cancel = threading.Event()
-        install_templates()
-        names = [p.name for p in list_templates()]
-        remembered = load_settings().get('template')
-        self.template_name = (remembered if remembered in names else
-                              DEFAULT_TEMPLATE_NAME if DEFAULT_TEMPLATE_NAME in names else
-                              names[0] if names else None)
-        self.source_csv = None      # dev mode: a CSV picked by hand instead of a run
-        self.last_workbook = None
+        self.lang = load_settings().get('language', 'cs')
+        if self.lang not in LANGUAGES:
+            self.lang = 'cs'
+        self.status_text = None         # (key, values) shown in the status line; None = "Ready."
+        self.progress_note = ''         # What the running task is doing, already translated.
+        self.log_text = ''              # The details panel's content, kept across language changes.
+        self.details = False
+        self.choice = None              # Folder name of the chosen download, or NEW_DOWNLOAD.
         self.runs = []
-        self.dev = tk.BooleanVar(value=dev)
-        self.show_log = tk.BooleanVar(value=dev)
-        self.alternative_units = tk.BooleanVar(value=False)
-        self.timeout = tk.StringVar(value=str(download_categories.TIMEOUT))
-        self.reuse_map = tk.BooleanVar(value=False)
-        self.retry_too_big = tk.BooleanVar(value=False)
+        self.template = install_template()
 
         root.title(APP_NAME)
-        root.minsize(720, 0)
+        root.resizable(False, False)
+        if os.name == 'nt':   # Text is larger on scaled Windows screens: wrap it later, too.
+            self.WRAP = round(self.WRAP * max(1, root.winfo_fpixels('1i') / 96))
+        try:
+            self.icon = tk.PhotoImage(file=str(ICON))
+            root.iconphoto(True, self.icon)
+        except tk.TclError:
+            pass  # The window keeps the default icon.
         # The packaged Windows app has no console: sys.__stdout__ and __stderr__ are None there.
         sys.stdout = QueueWriter(self.messages, sys.__stdout__)
         sys.stderr = QueueWriter(self.messages, sys.__stderr__)
         self.grid(sticky='nsew')
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
-        self.build_menu()
-        self.build_download()
-        self.build_template()
-        self.build_workbook()
-        self.build_dev()
-        self.build_log()
-        self.build_progress()
-        self.apply_mode()
-        self.refresh()
+        self.heading_font = tkfont.nametofont('TkDefaultFont').copy()
+        self.heading_font.configure(size=self.heading_font.cget('size') + 4, weight='bold')
+        root.bind('<F5>', lambda _: self.refresh())
+        self.build_window()
         self.after(100, self.pump)
         self.after(1000, self.tick)
 
+    def t(self, key, **values):
+        return tr(self.lang, key, **values)
+
+    def when(self, moment):
+        return friendly_time(moment, self.lang)
+
+    def number(self, value):
+        return friendly_number(value, self.lang)
+
     # ---- layout ----
 
-    def build_menu(self):
-        menu = tk.Menu(self.root)
-        view = tk.Menu(menu, tearoff=False)
-        view.add_checkbutton(label='Developer mode', variable=self.dev, command=self.apply_mode)
-        view.add_checkbutton(label='Show details log', variable=self.show_log, command=self.apply_mode)
-        view.add_separator()
-        view.add_command(label='Refresh', command=self.refresh, accelerator='F5')
-        view.add_command(label='Open data folder', command=lambda: open_path(DATA))
-        menu.add_cascade(label='View', menu=view)
-        account = tk.Menu(menu, tearoff=False)
-        account.add_command(label='Change Démos login…', command=self.ask_login)
-        menu.add_cascade(label='Account', menu=account)
-        self.root.config(menu=menu)
-        self.root.bind('<F5>', lambda _: self.refresh())
+    def build_window(self):
+        """Create every widget in the current language. Called again when the language changes."""
+        for child in self.winfo_children():
+            child.destroy()
+        self.build_menu()
 
-    def section(self, row, title):
-        frame = ttk.LabelFrame(self, text=title, padding=10)
-        frame.grid(row=row, column=0, sticky='ew', pady=(0, 10))
-        frame.columnconfigure(0, weight=1)
-        return frame
+        top = ttk.Frame(self)
+        top.grid(row=0, column=0, sticky='ew', pady=(0, 12))
+        top.columnconfigure(0, weight=1)
+        ttk.Label(top, text=self.t('heading'), font=self.heading_font).grid(row=0, column=0, sticky='w')
+        ttk.Label(top, text=self.t('language')).grid(row=0, column=1, padx=(0, 6))
+        self.language_box = ttk.Combobox(top, state='readonly', width=9, values=list(LANGUAGES.values()))
+        self.language_box.set(LANGUAGES[self.lang])
+        self.language_box.grid(row=0, column=2)
+        self.language_box.bind('<<ComboboxSelected>>', lambda _: self.set_language(
+            next(code for code, name in LANGUAGES.items() if name == self.language_box.get())))
 
-    def build_download(self):
-        frame = self.section(0, '1. Price list from Démos')
-        self.download_info = ttk.Label(frame, text='', justify='left')
-        self.download_info.grid(row=0, column=0, sticky='w')
-        self.download_warning = ttk.Label(frame, text='', foreground='#b35c00', justify='left')
-        self.download_warning.grid(row=1, column=0, sticky='w')
-        self.login_info = ttk.Label(frame, text='', foreground='gray')
-        self.login_info.grid(row=2, column=0, sticky='w', pady=(4, 0))
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=0, column=1, rowspan=3, sticky='ne')
-        self.download_button = tip(ttk.Button(buttons, text='Download new price list', command=self.download),
-                                   'Signs in to demos24plus.com and downloads the whole price list again. '
-                                   'Takes several minutes; the result is kept next to earlier downloads.')
-        self.download_button.pack(fill='x')
-        self.cancel_button = tip(ttk.Button(buttons, text='Stop download', command=self.stop_download),
-                                 'Stops after the category being downloaded now finishes. '
-                                 'Everything downloaded so far is kept.')
-        self.cancel_button.pack(fill='x', pady=(4, 0))
-        self.download_folder_button = tip(ttk.Button(buttons, text='Show files', command=self.show_run_folder),
-                                          "Opens the download's folder: the combined CSV, each category's "
-                                          'CSV, and report.json with any failures.')
-        self.download_folder_button.pack(fill='x', pady=(4, 0))
+        # 1. Price list
+        frame = self.section(1, 'download_title')
+        self.download_info = self.text_label(frame, row=0)
+        self.download_warning = self.text_label(frame, row=1, foreground='#b35c00')
+        row = ttk.Frame(frame)
+        row.grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        self.download_button = ttk.Button(row, command=self.download_clicked)
+        self.download_button.pack(side='left')
+        ttk.Label(row, text=self.t('download_hint'), foreground='gray').pack(side='left', padx=(10, 0))
+        row = ttk.Frame(frame)
+        row.grid(row=3, column=0, sticky='ew', pady=(8, 0))
+        self.login_info = ttk.Label(row, foreground='gray')
+        self.login_info.pack(side='left')
+        self.login_button = ttk.Button(row, text=self.t('login_change'), command=self.ask_login)
+        self.login_button.pack(side='left', padx=(8, 0))
 
-    def build_template(self):
-        frame = self.section(1, '2. Excel template')
+        # 2. Workbook
+        frame = self.section(2, 'excel_title')
         row = ttk.Frame(frame)
         row.grid(row=0, column=0, sticky='ew')
         row.columnconfigure(1, weight=1)
-        ttk.Label(row, text='Template').grid(row=0, column=0, padx=(0, 8))
-        self.template_box = tip(ttk.Combobox(row, state='readonly'),
-                                'The workbook that "Create workbook" copies. Each template has a few sample '
-                                'products so its search macro can be tried; they are replaced by the real '
-                                'price list in the copy.')
-        self.template_box.grid(row=0, column=1, sticky='ew')
-        self.template_box.bind('<<ComboboxSelected>>', lambda _: self.select_template(self.template_box.get()))
-        self.template_info = ttk.Label(frame, text='', justify='left', wraplength=480, foreground='gray')
-        self.template_info.grid(row=1, column=0, sticky='w', pady=(6, 0))
-        self.template_state = ttk.Label(frame, text='', justify='left', wraplength=480)
-        self.template_state.grid(row=2, column=0, sticky='w')
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=0, column=1, rowspan=3, sticky='ne', padx=(12, 0))
-        tip(ttk.Button(buttons, text='Open template', command=lambda: self.template and open_path(self.template)),
-            'Opens the template in Excel, e.g. to try the search macro on the sample products or to '
-            'change macros and formulas. Changes you save apply to every workbook created from it.'
-            ).pack(fill='x')
-        tip(ttk.Button(buttons, text='New copy…', command=self.copy_template),
-            'Makes a copy of the selected template under a new name, so you can change the copy '
-            'without affecting the original.').pack(fill='x', pady=(4, 0))
-        tip(ttk.Button(buttons, text='Show in folder', command=lambda: self.template and reveal(self.template)),
-            'Shows the template file in Finder / Explorer. Workbooks you put in that folder appear '
-            'in the Template list.').pack(fill='x', pady=(4, 0))
-
-    def build_workbook(self):
-        frame = self.section(2, '3. Workbook with products')
-        self.build_info = ttk.Label(frame, text='', justify='left')
-        self.build_info.grid(row=0, column=0, sticky='w')
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=0, column=1, sticky='ne')
-        self.build_button = tip(ttk.Button(buttons, text='Create workbook', command=self.build),
-                                'Makes a new copy of the template with the downloaded products in the '
-                                'produkty tab. The template itself is not changed.')
-        self.build_button.pack(fill='x')
-        # Developer mode: pick which download (or CSV file) the workbook is built from.
-        self.source_row = row = ttk.Frame(frame)
-        row.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(8, 0))
-        row.columnconfigure(1, weight=1)
-        ttk.Label(row, text='Build from').grid(row=0, column=0, padx=(0, 8))
-        self.source_box = tip(ttk.Combobox(row, state='readonly'),
-                              'Which download the workbook is built from. "Newest finished download" '
-                              'skips downloads that were stopped. "Use CSV file…" under Developer tools '
-                              'adds any CSV here.')
+        ttk.Label(row, text=self.t('excel_source')).grid(row=0, column=0, padx=(0, 8))
+        self.source_box = ttk.Combobox(row, state='readonly')
         self.source_box.grid(row=0, column=1, sticky='ew')
-        self.source_box.bind('<<ComboboxSelected>>', lambda _: self.choose_source(self.source_box.current()))
+        self.source_box.bind('<<ComboboxSelected>>', lambda _: self.source_chosen())
         self.source_options = []
-        self.recent = ttk.Treeview(frame, columns=('created',), height=4, selectmode='browse')
-        self.recent.heading('#0', text='Recent workbooks (double-click to open)')
-        self.recent.heading('created', text='Created')
-        self.recent.column('created', width=150, stretch=False)
-        self.recent.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(8, 0))
-        self.recent.bind('<Double-1>', lambda _: self.open_selected_workbook())
         row = ttk.Frame(frame)
-        row.grid(row=3, column=0, columnspan=2, sticky='e', pady=(4, 0))
-        tip(ttk.Button(row, text='Open', command=self.open_selected_workbook),
-            'Opens the selected workbook in Excel.').pack(side='left')
-        tip(ttk.Button(row, text='Show in folder', command=lambda: self.selected_workbook() and
-                       reveal(self.selected_workbook())),
-            'Shows the selected workbook in Finder / Explorer, e.g. to send it to someone.').pack(side='left', padx=(4, 0))
+        row.grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        self.build_button = ttk.Button(row, text=self.t('excel_button'), command=self.create_excel)
+        self.build_button.pack(side='left')
+        self.workbook_info = self.text_label(frame, row=2, foreground='gray', pady=(10, 0))
+        row = ttk.Frame(frame)
+        row.grid(row=3, column=0, sticky='ew', pady=(4, 0))
+        self.open_button = ttk.Button(row, text=self.t('excel_open'),
+                                      command=lambda: self.workbook and open_path(self.workbook))
+        self.open_button.pack(side='left')
+        self.reveal_button = ttk.Button(row, text=self.t('excel_reveal'),
+                                        command=lambda: self.workbook and reveal(self.workbook))
+        self.reveal_button.pack(side='left', padx=(6, 0))
 
-    def build_dev(self):
-        self.dev_frame = frame = self.section(3, 'Developer tools')
-        frame.columnconfigure(0, weight=1)
-        self.run_table = ttk.Treeview(frame, columns=('rows', 'csvs', 'missing', 'file'), height=5,
-                                      selectmode='browse')
-        for column, title, width in (('#0', 'Download run', 160), ('rows', 'Rows', 80),
-                                     ('csvs', 'CSVs', 50), ('missing', 'Problems', 110), ('file', 'CSV used', 170)):
-            self.run_table.heading(column, text=title)
-            self.run_table.column(column, width=width, stretch=column == 'file')
-        self.run_table.grid(row=0, column=0, columnspan=2, sticky='ew')
-        tip(self.run_table, 'Every download run, newest first. Select one to create the workbook from it; '
-                            'double-click to open its folder. "Missing" = categories that failed.')
-        self.run_table.bind('<<TreeviewSelect>>', lambda _: self.table_selected())
-        self.run_table.bind('<Double-1>', lambda _: self.selected_run() and open_path(self.selected_run().folder))
-        options = ttk.Frame(frame)
-        options.grid(row=1, column=0, sticky='w', pady=(8, 0))
-        timeout_tip = ('Seconds without any network activity before a download attempt gives up. '
-                       'The Démos server often cuts off large exports after about 30 s on its own.')
-        tip(ttk.Label(options, text='Timeout (s)'), timeout_tip).pack(side='left')
-        tip(ttk.Spinbox(options, from_=30, to=3600, increment=30, width=6, textvariable=self.timeout),
-            timeout_tip).pack(side='left', padx=(4, 12))
-        tip(ttk.Checkbutton(options, text='Alternative units', variable=self.alternative_units),
-            "Ask Démos for prices in alternative units instead of basic units (the site's option).").pack(side='left')
-        tip(ttk.Checkbutton(options, text="Reuse selected run's category map", variable=self.reuse_map),
-            'Skip reading the category tree from the website and use the one saved with the '
-            'selected download run. Faster, but may be out of date.').pack(side='left', padx=(12, 0))
-        tip(ttk.Checkbutton(options, text='Retry too-big categories', variable=self.retry_too_big),
-            f'Normally categories the server refused in {download_categories.TOO_BIG_AFTER_FAILURES} '
-            f'runs in a row are skipped for {download_categories.TOO_BIG_RETRY_DAYS} days and their '
-            'subcategories downloaded instead (see known_too_big.json). Tick to try them again now.'
-            ).pack(side='left', padx=(12, 0))
-        tools = ttk.Frame(frame)
-        tools.grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 0))
-        for text, command, explanation in (
-                ('Use CSV file…', self.choose_csv, 'Build from any combined CSV instead of a download run.'),
-                ('Open report', self.open_report,
-                 "Opens the selected run's report.json: successes, failures and coverage warnings."),
-                ('Add template from workbook…', self.add_template,
-                 'Turns a copy of any workbook (e.g. a filled one) into a new template: its products are '
-                 'replaced by the sample products.'),
-                ('Reset sample data', self.reset_sample_data,
-                 "Replaces the selected template's products with the standard sample products, e.g. after "
-                 'real data was saved into it by mistake.'),
-                ('Export VBA', self.export_vba,
-                 "Writes the selected template's macros to vba/<template name>/ as text. Do this after "
-                 'changing macros in Excel, then commit both.'),
-                ('Run tests', self.run_tests, 'Runs the offline tests; output appears in the log.')):
-            button = tip(ttk.Button(tools, text=text, command=command), explanation)
-            button.pack(side='left', padx=(0, 4))
-            if FROZEN and text in ('Export VBA', 'Run tests'):
-                button.state(['disabled'])  # These work on the source repo only.
+        # 3. Add-in
+        frame = self.section(3, 'addin_title')
+        self.text_label(frame, row=0, text=self.t('addin_about'))
+        self.addin_info = self.text_label(frame, row=1, pady=(6, 0))
+        row = ttk.Frame(frame)
+        row.grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        self.addin_button = ttk.Button(row, command=self.install_addin)
+        self.addin_button.pack(side='left')
 
-    def build_progress(self):
-        """Bottom bar, shown only while a task runs: progress, percent, elapsed time, status."""
-        self.progress_frame = frame = ttk.Frame(self)
-        frame.grid(row=9, column=0, sticky='ew', pady=(8, 0))
-        frame.columnconfigure(0, weight=1)
-        self.progress = ttk.Progressbar(frame, mode='determinate', maximum=100)
+        # Status, progress and details
+        self.status = self.text_label(self, row=4, pady=(2, 0))
+        self.progress_frame = bar = ttk.Frame(self)
+        bar.grid(row=5, column=0, sticky='ew', pady=(6, 0))
+        bar.columnconfigure(0, weight=1)
+        self.progress = ttk.Progressbar(bar, mode='determinate', maximum=100)
         self.progress.grid(row=0, column=0, sticky='ew')
-        self.progress_text = ttk.Label(frame, text='', width=16, anchor='e')
+        self.progress_text = ttk.Label(bar, text='', width=14, anchor='e')
         self.progress_text.grid(row=0, column=1, sticky='e', padx=(8, 0))
-        self.status = ttk.Label(self, text='', foreground='gray')
-        self.status.grid(row=10, column=0, sticky='ew', pady=(4, 0))
-        self.percent = None
-        frame.grid_remove()
+        self.details_button = ttk.Button(self, command=self.toggle_details)
+        self.details_button.grid(row=6, column=0, sticky='w', pady=(8, 0))
+        self.log_frame = log_frame = ttk.Frame(self)
+        log_frame.grid(row=7, column=0, sticky='nsew', pady=(8, 0))
+        log_frame.columnconfigure(0, weight=1)
+        self.log = tk.Text(log_frame, height=10, width=60, wrap='word', state='disabled',
+                           font=('Menlo' if sys.platform == 'darwin' else 'Consolas', 10))
+        scroll = ttk.Scrollbar(log_frame, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.grid(row=0, column=0, sticky='nsew')
+        scroll.grid(row=0, column=1, sticky='ns')
+        self.write_log(self.log_text, remember=False)
+        self.refresh()
+
+    def build_menu(self):
+        menu = tk.Menu(self.root)
+        advanced = tk.Menu(menu, tearoff=False)
+        advanced.add_command(label=self.t('menu_login'), command=self.ask_login)
+        advanced.add_separator()
+        advanced.add_command(label=self.t('menu_template'), command=lambda: open_path(install_template()))
+        advanced.add_command(label=self.t('menu_restore'), command=self.restore_template)
+        advanced.add_separator()
+        advanced.add_command(label=self.t('menu_data'), command=lambda: open_path(DATA))
+        advanced.add_command(label=self.t('menu_run'),
+                             command=lambda: self.runs and open_path(self.runs[0].folder))
+        menu.add_cascade(label=self.t('menu'), menu=advanced)
+        self.root.config(menu=menu)
+
+    def section(self, row, title):
+        frame = ttk.LabelFrame(self, text=self.t(title), padding=12)
+        frame.grid(row=row, column=0, sticky='ew', pady=(0, 12))
+        frame.columnconfigure(0, weight=1)
+        return frame
+
+    def text_label(self, parent, row, text='', pady=0, **options):
+        label = ttk.Label(parent, text=text, justify='left', wraplength=self.WRAP, **options)
+        label.grid(row=row, column=0, sticky='w', pady=pady)
+        return label
+
+    def set_language(self, lang):
+        if lang != self.lang:
+            self.lang = lang
+            save_settings(language=lang)
+            self.build_window()
+
+    def toggle_details(self):
+        self.details = not self.details
+        self.refresh()
+
+    # ---- state ----
+
+    @property
+    def workbook(self):
+        return newest_workbook(DATA)
+
+    def complete_runs(self):
+        return [run for run in self.runs if run.complete]
+
+    def chosen_run(self):
+        """The download "Create Excel" uses, or None when a new one will be downloaded first."""
+        return next((run for run in self.complete_runs() if run.folder.name == self.choice), None)
+
+    def source_chosen(self):
+        index = self.source_box.current()
+        if 0 <= index < len(self.source_options):
+            self.choice = self.source_options[index]
+
+    def refresh(self):
+        """Show the current state of the downloads, workbooks and add-in."""
+        self.runs = find_runs(DATA)
+        complete = self.complete_runs()
+
+        # 1. Price list
+        if complete:
+            latest = complete[0]
+            self.download_info.config(text=self.t('download_latest', when=self.when(latest.when),
+                                                  rows=self.number(latest.rows)))
+            notes = [self.t('missing_note', n=latest.missing)] if latest.missing else []
+            if self.runs[0] is not latest:
+                notes.append(self.t('newer_unused', when=self.when(self.runs[0].when)))
+            self.download_warning.config(text='\n'.join(notes))
+        else:
+            self.download_info.config(text=self.t('download_none'))
+            self.download_warning.config(text='')
+        (self.download_warning.grid if self.download_warning.cget('text') else self.download_warning.grid_remove)()
+        self.download_button.config(text=self.t('download_stop' if self.busy == 'download' else 'download_button'))
+        username, password = read_login()
+        self.login_info.config(text=self.t('login_set', user=username) if username and password
+                               else self.t('login_missing'))
+
+        # 2. Workbook: every complete download, then "download a new one".
+        labels = []
+        for index, run in enumerate(complete):
+            label = self.t('choice_run', when=self.when(run.when), rows=self.number(run.rows))
+            label += self.t('choice_newest') if index == 0 else ''
+            label += self.t('choice_missing', n=run.missing) if run.missing else ''
+            labels.append(label)
+        self.source_options = [run.folder.name for run in complete] + [NEW_DOWNLOAD]
+        self.source_box['values'] = labels + [self.t('choice_new')]
+        if self.choice not in self.source_options:
+            self.choice = self.source_options[0]
+        self.source_box.current(self.source_options.index(self.choice))
+        workbook = self.workbook
+        self.workbook_info.config(text=self.t('excel_last', name=workbook.name) if workbook
+                                  else self.t('excel_none'))
+
+        # 3. Add-in
+        installed = addin_installed()
+        self.addin_info.config(text=self.t('addin_yes' if installed else 'addin_no'),
+                               foreground='#2e7d32' if installed else '')
+        self.addin_button.config(text=self.t('addin_again' if installed else 'addin_button'))
+
+        # Status and details
+        self.details_button.config(text=self.t('details_hide' if self.details else 'details_show'))
+        (self.log_frame.grid if self.details else self.log_frame.grid_remove)()
+        self.show_status()
+        self.update_buttons()
+
+    def update_buttons(self):
+        idle = not self.busy
+        self.download_button.state(['!disabled'] if idle or self.busy == 'download' else ['disabled'])
+        for widget in (self.build_button, self.source_box, self.login_button, self.addin_button):
+            widget.state(['!disabled'] if idle else ['disabled'])
+        for widget in (self.open_button, self.reveal_button):
+            widget.state(['!disabled'] if self.workbook else ['disabled'])
+        (self.progress_frame.grid if self.busy else self.progress_frame.grid_remove)()
+
+    def set_status(self, key=None, **values):
+        self.status_text = (key, values) if key else None
+        self.show_status()
+
+    def show_status(self):
+        if self.busy:
+            text = self.t(self.BUSY_TEXT[self.busy]) + '…'
+            if self.progress_note:
+                text += '\n' + self.progress_note
+        elif self.status_text:
+            text = self.t(self.status_text[0], **self.status_text[1])
+        else:
+            text = self.t('ready')
+        self.status.config(text=text)
 
     def set_progress(self, fraction, text=None):
         """Called on the GUI thread with a 0..1 estimate, or None when unknown."""
         self.percent = None if fraction is None else max(0, min(100, round(fraction * 100)))
         self.progress['value'] = self.percent or 0
         if text:
-            self.status.config(text=text + '…')
+            if text.startswith('Downloading '):
+                self.progress_note = self.t('p_downloading', name=text[len('Downloading '):])
+            else:
+                self.progress_note = self.t(PROGRESS[text]) if text in PROGRESS else text
+            self.show_status()
         self.tick(reschedule=False)
 
     def tick(self, reschedule=True):
@@ -552,201 +702,32 @@ class App(ttk.Frame):
             seconds = int(datetime.now().timestamp() - self.started_at)
             elapsed = (f'{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}' if seconds >= 3600
                        else f'{seconds // 60}:{seconds % 60:02d}')
-            percent = f'{self.percent}%  ·  ' if self.percent is not None else ''
+            percent = f'{self.percent} %  ·  ' if self.percent is not None else ''
             self.progress_text.config(text=f'{percent}{elapsed}')
         if reschedule:
             self.after(1000, self.tick)
 
-    def build_log(self):
-        self.log_frame = frame = ttk.Frame(self)
-        frame.grid(row=4, column=0, sticky='nsew')
-        self.rowconfigure(4, weight=1)
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(0, weight=1)
-        self.log = tk.Text(frame, height=10, wrap='word', state='disabled',
-                           font=('Menlo' if sys.platform == 'darwin' else 'Consolas', 10))
-        scroll = ttk.Scrollbar(frame, command=self.log.yview)
-        self.log.configure(yscrollcommand=scroll.set)
-        self.log.grid(row=0, column=0, sticky='nsew')
-        scroll.grid(row=0, column=1, sticky='ns')
-
-    def apply_mode(self):
-        dev = self.dev.get()
-        (self.dev_frame.grid if dev else self.dev_frame.grid_remove)()
-        (self.source_row.grid if dev else self.source_row.grid_remove)()
-        (self.log_frame.grid if self.show_log.get() or dev else self.log_frame.grid_remove)()
-        if not dev:
-            self.source_csv = None
-        self.root.title(APP_NAME + (' (developer mode)' if dev else ''))
-        self.refresh()
-        self.root.geometry('')  # Resize the window to fit the sections now shown.
-
-    # ---- state ----
-
-    def selected_run(self):
-        if self.dev.get():
-            selection = self.run_table.selection()
-            if selection:
-                return self.runs[int(selection[0])]
-        return self.latest_usable()
-
-    def latest_usable(self):
-        """The newest download that finished with products; a stopped one is only used if
-        nothing else has products. A newer stopped or failed attempt never hides it."""
-        usable = [run for run in self.runs if run.csv]
-        return next((run for run in usable if not run.interrupted), usable[0] if usable else None)
-
-    @property
-    def template(self):
-        return TEMPLATES / self.template_name if self.template_name else None
-
-    def select_template(self, name):
-        self.template_name = name
-        save_settings(template=name)
-        self.refresh()
-
-    def selected_workbook(self):
-        selection = self.recent.selection()
-        return Path(selection[0]) if selection else self.last_workbook
-
-    def source(self):
-        """(csv path, description) that "Create workbook" will use."""
-        if self.source_csv:
-            return self.source_csv, f'{self.source_csv.name} (chosen file)'
-        run = self.selected_run()
-        if run and run.csv:
-            return run.csv, f'the download from {friendly_time(run.when)}'
-        return None, ''
-
-    def refresh(self):
-        self.runs = find_runs(DATA)
-        latest = self.latest_usable()
-        if latest:
-            self.download_info.config(text=f'Latest download: {friendly_time(latest.when)}  ·  '
-                                           f'{latest.rows:,} rows from {latest.downloaded} category files')
-            problems = latest.problems
-            notes = [('⚠ ' + '; '.join(problems).capitalize() + '. The workbook may be missing products.')
-                     if problems else '']
-            newer = [run for run in self.runs if run.when > latest.when]
-            if newer:
-                notes.append(f'A newer download ({friendly_time(newer[0].when)}) is not used: '
-                             f'{newer[0].problems[0] if newer[0].problems else "it is incomplete"}.')
-            self.download_warning.config(text='\n'.join(n for n in notes if n))
-        else:
-            self.download_info.config(text='Nothing downloaded yet.' if not self.runs
-                                      else 'No download has products yet.')
-            self.download_warning.config(text='')
-        username, password = read_login()
-        self.login_info.config(text=f'Démos login: {username}' if username and password
-                               else 'Démos login: not set (you will be asked when downloading)')
-
-        selected = self.run_table.selection()
-        self.run_table.delete(*self.run_table.get_children())
-        for index, run in enumerate(self.runs):
-            self.run_table.insert('', 'end', iid=str(index), text=friendly_time(run.when),
-                                  values=(f'{run.rows:,}', run.downloaded, run_problems(run),
-                                          run.csv.name if run.csv else '(none)'))
-        if selected and self.run_table.exists(selected[0]):
-            self.run_table.selection_set(selected)
-
-        names = [p.name for p in list_templates()]
-        if self.template_name not in names:
-            self.template_name = names[0] if names else None
-        self.template_box['values'] = names
-        self.template_box.set(self.template_name or '')
-        if self.template and self.template.exists():
-            modified = datetime.fromtimestamp(self.template.stat().st_mtime).strftime('%d %b %Y, %H:%M')
-            where = self.template.parent
-            try:
-                where = where.relative_to(SOURCE)  # e.g. "excel" when running from the repo
-            except ValueError:
-                pass
-            self.template_info.config(text=f'Folder: {where}  ·  changed {modified}')
-        else:
-            self.template_info.config(text=f'No templates in {TEMPLATES}')
-        ok, text = template_status(self.template)
-        self.template_state.config(text=('✓ ' if ok else '✗ ') + text, foreground='#2e7d32' if ok else '#c62828')
-
-        self.recent.delete(*self.recent.get_children())
-        for path in recent_workbooks(DATA):
-            when = datetime.fromtimestamp(path.stat().st_mtime).strftime('%d %b %Y, %H:%M')
-            self.recent.insert('', 'end', iid=str(path), text=path.name, values=(when,))
-        self.update_build_info()
-        self.update_buttons()
-
-    def table_selected(self):
-        self.source_csv = None
-        self.update_build_info()
-
-    def choose_source(self, index):
-        """Developer mode: the "Build from" dropdown changed."""
-        kind, value = self.source_options[index]
-        if kind == 'latest':
-            self.source_csv = None
-            self.run_table.selection_remove(self.run_table.selection())
-        elif kind == 'run':
-            self.run_table.selection_set(str(value))  # Runs table_selected via the select event.
-        self.update_build_info()
-
-    def update_source_box(self):
-        """List the choices for "Build from" and show the current one."""
-        latest = self.latest_usable()
-        options = [('latest', None, 'Newest finished download' +
-                    (f' ({friendly_time(latest.when)})' if latest else ' (none yet)'))]
-        options += [('run', index, f'{friendly_time(run.when)}  ·  {run.rows:,} rows' +
-                     (f'  ·  {run_problems(run)}' if run_problems(run) else ''))
-                    for index, run in enumerate(self.runs) if run.csv]
-        if self.source_csv:
-            options.append(('file', self.source_csv, f'File: {self.source_csv}'))
-        self.source_options = [(kind, value) for kind, value, _ in options]
-        self.source_box['values'] = [label for _, _, label in options]
-        selection = self.run_table.selection()
-        if self.source_csv:
-            current = len(options) - 1
-        elif selection:
-            current = next((i for i, (kind, value) in enumerate(self.source_options)
-                            if kind == 'run' and value == int(selection[0])), 0)
-        else:
-            current = 0
-        self.source_box.current(current)
-
-    def update_build_info(self):
-        self.update_source_box()
-        csv, description = self.source()
-        self.build_info.config(text=f'Fills the template with {description}.' if csv
-                               else 'Download a price list first.')
-        self.update_buttons()
-
-    def update_buttons(self):
-        csv, _ = self.source()
-        ready = not self.busy
-        self.download_button.state(['!disabled'] if ready else ['disabled'])
-        self.cancel_button.state(['!disabled'] if self.busy == 'download' else ['disabled'])
-        self.download_folder_button.state(['!disabled'] if self.runs else ['disabled'])
-        self.build_button.state(['!disabled'] if ready and csv and template_status(self.template)[0]
-                                else ['disabled'])
-        (self.progress_frame.grid if self.busy else self.progress_frame.grid_remove)()
-
     # ---- background tasks ----
 
-    def start(self, kind, label, work, done=None):
-        """Run work() on a worker thread; done(result) runs back on the GUI thread."""
+    def start(self, kind, work, done=None, failed=None):
+        """Run work() on a worker thread; done(result), or failed(error), runs back on the GUI thread."""
         if self.busy:
             return
         self.busy = kind
         self.task = task = object()
         self.started_at = datetime.now().timestamp()
-        self.status.config(text=label + '…')
-        self.set_progress(0 if kind in ('download', 'build') else None)
-        self.write_log(f'\n=== {label} ({datetime.now():%H:%M:%S}) ===\n')
-        self.update_buttons()
+        self.progress_note = {'download': self.t('p_signing_in'),
+                              'install': self.t('mac_allow') if sys.platform == 'darwin' else ''}.get(kind, '')
+        self.set_progress(None if kind == 'install' else 0)
+        self.write_log(f'\n=== {tr("en", self.BUSY_TEXT[kind])} ({datetime.now():%H:%M:%S}) ===\n')
+        self.refresh()
 
         def worker():
             try:
-                self.messages.put(('done', (task, done, work(), None)))
+                self.messages.put(('done', (task, done, failed, work(), None)))
             except BaseException as error:  # KeyboardInterrupt included: report it, keep the app alive
                 traceback.print_exc(file=sys.stdout)
-                self.messages.put(('done', (task, done, None, error)))
+                self.messages.put(('done', (task, done, failed, None, error)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -761,7 +742,7 @@ class App(ttk.Frame):
                     if self.busy:
                         self.set_progress(*payload)
                 elif kind == 'done':
-                    task, done, result, error = payload
+                    task, done, failed, result, error = payload
                     if task is not self.task:
                         # A stopped download finishing its last request: just show its saved files.
                         self.write_log('Stopped download has finished; its partial results are saved.\n')
@@ -769,21 +750,38 @@ class App(ttk.Frame):
                         continue
                     self.task = None
                     self.busy = False
-                    self.status.config(text='Failed: ' + str(error) if error else 'Done.')
                     if error:
-                        messagebox.showerror(APP_NAME, str(error) or type(error).__name__, parent=self.root)
-                    elif done:
-                        done(result)
+                        self.set_status()
+                        self.refresh()
+                        (failed or self.failed)(error)
+                    else:
+                        self.set_status('done')
+                        self.refresh()
+                        if done:
+                            done(result)
                     self.refresh()
         except queue.Empty:
             pass
         self.after(100, self.pump)
 
+    def failed(self, error):
+        """Tell the user about a failed task, in their language where the cause is known."""
+        key = error_key(error)
+        message = self.t(key) if key else self.t('e_generic', detail=str(error) or type(error).__name__)
+        if key:
+            self.set_status('s_failed', error=message)
+        self.refresh()
+        messagebox.showerror(APP_NAME, message, parent=self.root)
+        if key == 'e_login':
+            self.ask_login()
+
     def report_progress(self, fraction, text=None):
         """Thread-safe progress callback for the scripts."""
         self.messages.put(('progress', (fraction, text)))
 
-    def write_log(self, text):
+    def write_log(self, text, remember=True):
+        if remember:
+            self.log_text += text
         self.log.configure(state='normal')
         self.log.insert('end', text)
         self.log.see('end')
@@ -792,48 +790,49 @@ class App(ttk.Frame):
     # ---- actions ----
 
     def ask_login(self):
-        dialog = LoginDialog(self.root, read_login()[0])
+        dialog = LoginDialog(self.root, self.lang, read_login()[0])
         self.root.wait_window(dialog)
         if dialog.result:
             save_login(*dialog.result)
             self.refresh()
         return dialog.result
 
-    def download(self):
+    def download_clicked(self):
+        if self.busy == 'download':
+            self.stop_download()
+        else:
+            self.download()
+
+    def download(self, then=None):
+        """Download a new price list; then(run), if given, runs after a complete download."""
         username, password = read_login()
         if not (username and password):
             if not self.ask_login():
                 return
             username, password = read_login()
-        try:
-            timeout = float(self.timeout.get())
-        except ValueError:
-            timeout = download_categories.TIMEOUT
-        category_map = None
-        if self.dev.get() and self.reuse_map.get() and self.selected_run():
-            category_map = self.selected_run().folder / 'category_map.json'
-        alternative = self.dev.get() and self.alternative_units.get()
-        retry_too_big = self.dev.get() and self.retry_too_big.get()
         self.cancel = cancel = threading.Event()  # One per download, so a stopped one stays stopped.
 
         def work():
             DATA.mkdir(parents=True, exist_ok=True)
-            return download_categories.run(username, password, timeout, alternative, category_map,
-                                           output_root=DATA, cancel=cancel,
-                                           progress=self.report_progress, retry_too_big=retry_too_big)
+            return download_categories.run(username, password, output_root=DATA, cancel=cancel,
+                                           progress=self.report_progress)
 
         def done(result):
-            _, report = result
             run = read_run(result[0])
-            self.run_table.selection_remove(self.run_table.selection())  # Use the new run.
-            if run and run.problems:
-                messagebox.showwarning(APP_NAME, f'Downloaded {run.rows:,} rows, but '
-                                       + '; '.join(run.problems) + '.\n\nDetails are in report.json '
-                                       '(Show files).', parent=self.root)
-            elif run:
-                self.status.config(text=f'Downloaded {run.rows:,} rows.')
+            if not run or not run.complete:
+                self.set_status()
+                messagebox.showwarning(APP_NAME, self.t('m_download_empty'), parent=self.root)
+                return
+            self.choice = run.folder.name     # The new price list is the one to use now.
+            self.set_status('s_downloaded', rows=self.number(run.rows))
+            self.refresh()
+            if then:
+                then(run)
+            elif run.missing:
+                messagebox.showwarning(APP_NAME, self.t('m_download_missing', rows=self.number(run.rows),
+                                                        n=run.missing), parent=self.root)
 
-        self.start('download', 'Downloading the price list (this can take several minutes)', work, done)
+        self.start('download', work, done)
 
     def stop_download(self):
         """Stop at once as far as the user can see.
@@ -844,146 +843,95 @@ class App(ttk.Frame):
         self.cancel.set()
         self.task = None
         self.busy = False
-        self.status.config(text='Download stopped. Categories already downloaded are kept.')
         self.write_log('Stopped by user.\n')
-        self.update_buttons()
+        self.set_status('s_stopped')
+        self.refresh()
 
-    def show_run_folder(self):
-        run = self.selected_run()
-        if run:
-            open_path(run.folder)
+    def create_excel(self):
+        if self.choice == NEW_DOWNLOAD or not self.chosen_run():
+            self.download(then=self.build_from)
+        else:
+            self.build_from(self.chosen_run())
 
-    def build(self):
-        csv, description = self.source()
-        if not csv:
+    def build_from(self, run):
+        """Create a workbook from the template and a complete download."""
+        if run.missing and not messagebox.askyesno(
+                APP_NAME, self.t('q_incomplete', when=self.when(run.when), n=run.missing), parent=self.root):
             return
-        template = self.template
+        template = install_template()
         output = update_workbook.default_output(template, DATA)
-        run = None if self.source_csv else self.selected_run()
-        if run and run.problems and not messagebox.askyesno(
-                APP_NAME, f'The download from {friendly_time(run.when)} is incomplete: '
-                + '; '.join(run.problems) + '.\n\nCreate the workbook anyway?', parent=self.root):
-            return
 
         def work():
-            return update_workbook.update_workbook(template, csv, output, self.report_progress)
+            return update_workbook.update_workbook(template, run.csv, output, self.report_progress)
 
         def done(result):
-            count, repeats, categories, added = result
-            self.last_workbook = output
+            count, repeats, categories, _ = result
             print(f'Wrote {count:,} products ({repeats:,} repeated rows skipped) to {output}')
-            self.status.config(text=f'Created {output.name} with {count:,} products.')
-            if messagebox.askyesno(APP_NAME, f'Created {output.name}\nwith {count:,} products in '
-                                   f'{len(categories)} categories.\n\nOpen it in Excel now?', parent=self.root):
-                open_path(output)
+            self.set_status('s_created', name=output.name, count=self.number(count))
+            self.refresh()
 
-        self.start('build', f'Creating the workbook from {description}', work, done)
+            def offer_to_open():
+                if messagebox.askyesno(APP_NAME, self.t('q_open', name=output.name, count=self.number(count),
+                                                        categories=len(categories)), parent=self.root):
+                    open_path(output)
 
-    def open_selected_workbook(self):
-        path = self.selected_workbook()
-        if path and path.exists():
-            open_path(path)
+            if not addin_installed() and messagebox.askyesno(APP_NAME, self.t('q_install_first'),
+                                                             parent=self.root):
+                self.install_addin(then=offer_to_open)
+            else:
+                offer_to_open()
 
-    def choose_csv(self):
-        path = filedialog.askopenfilename(parent=self.root, title='Choose a combined CSV',
-                                          filetypes=[('CSV', '*.csv')], initialdir=DATA)
-        self.source_csv = Path(path) if path else None
-        self.update_build_info()
+        self.start('build', work, done)
 
-    def open_report(self):
-        run = self.selected_run()
-        if run:
-            open_path(run.folder / 'report.json')
+    def install_addin(self, then=None):
+        """Install the add-in for Excel; then(), if given, runs afterwards whatever the outcome.
 
-    def ask_template_name(self, title, suggestion):
-        """Ask for a new template's name; returns its path, or None if cancelled or taken."""
-        name = simpledialog.askstring(title, 'Name for the new template:', initialvalue=suggestion,
-                                      parent=self.root)
-        name = safe_name(name or '')
-        if not name:
-            return None
-        suffix = self.template.suffix if self.template else '.xlsm'
-        path = TEMPLATES / (name if name.lower().endswith(('.xlsm', '.xlsx')) else name + suffix)
-        if path.exists():
-            messagebox.showerror(APP_NAME, f'A template named {path.name} already exists.', parent=self.root)
-            return None
-        return path
+        It runs in the background because macOS may first ask the user whether this
+        app may reach into Excel's folder, and waits for the answer.
+        """
+        then = then or (lambda: None)
 
-    def template_added(self, path):
-        self.select_template(path.name)
-        if not FROZEN:
-            print(f'New template {path.name}. Before committing it, run Export VBA (developer mode) '
-                  f'to create vba/{path.stem}/.')
+        def done(where):
+            print(f'Add-in installed: {where}')
+            save_settings(addin_installed=excel_addin.manifest_info(excel_addin.hosted_manifest())[1])
+            self.set_status()
+            self.refresh()
+            messagebox.showinfo(APP_NAME, self.t('addin_done')
+                                + (self.t('addin_restart') if excel_addin.excel_is_running() else ''),
+                                parent=self.root)
+            then()
 
-    def copy_template(self):
-        if not self.template:
-            return
-        destination = self.ask_template_name('New copy of a template', f'{self.template.stem} copy')
-        if destination:
-            shutil.copy2(self.template, destination)
-            self.template_added(destination)
-            self.status.config(text=f'Created template {destination.name}.')
+        def failed(error):
+            if isinstance(error, excel_addin.ExcelNotFound):
+                messagebox.showwarning(APP_NAME, self.t('addin_no_excel'), parent=self.root)
+            elif isinstance(error, excel_addin.ManualInstall):
+                reveal(error.manifest)
+                folder = error.folder
+                for candidate in (error.folder, *error.folder.parents[:2]):
+                    try:
+                        if candidate.is_dir():
+                            folder = candidate
+                            open_path(candidate)
+                            break
+                    except OSError:
+                        continue
+                messagebox.showinfo(APP_NAME, self.t('addin_manual', file=error.manifest.name, folder=folder),
+                                    parent=self.root)
+            else:
+                self.failed(error)
+            then()
 
-    def add_template(self):
-        source = filedialog.askopenfilename(parent=self.root, title='Workbook to make a template from',
-                                            filetypes=[('Excel workbook', '*.xlsm *.xlsx')], initialdir=DATA)
-        if not source:
-            return
-        destination = self.ask_template_name('New template from a workbook', Path(source).stem)
-        if not destination:
-            return
-        self.start('template', f'Making template {destination.name}',
-                   lambda: make_template.make_template(Path(source), destination),
-                   lambda _: self.template_added(destination))
+        self.start('install', lambda: excel_addin.install(DATA), done, failed)
 
-    def reset_sample_data(self):
-        template = self.template
-        if not template or not messagebox.askyesno(
-                APP_NAME, f'Replace all products in {template.name} with the {make_template.SAMPLE_CSV.name} '
-                'sample products?\n\nMacros, formulas and other sheets stay as they are. Close the '
-                'template in Excel first.', parent=self.root):
-            return
-        staged = template.with_name(f'.{template.stem}.resetting{template.suffix}')
-
-        def work():
-            staged.unlink(missing_ok=True)
-            try:
-                result = make_template.make_template(template, staged)
-                os.replace(staged, template)  # Only replace the template once the new one is complete.
-                return result
-            finally:
-                staged.unlink(missing_ok=True)
-
-        self.start('template', f'Resetting the sample data in {template.name}', work,
-                   lambda result: self.status.config(text=f'{template.name} now has {result[1]} sample products.'))
-
-    def export_vba(self):
-        if self.template:
-            self.run_command('Exporting VBA', [sys.executable, '-u', str(SOURCE / 'export_vba.py'), str(self.template)])
-
-    def run_tests(self):
-        self.run_command('Running tests', [sys.executable, '-u', '-m', 'unittest', 'discover', '-s', str(SOURCE)])
-
-    def run_command(self, label, command):
-        """Dev mode: run a repo script, streaming its output into the log."""
-        self.show_log.set(True)
-        self.apply_mode()
-
-        def work():
-            process = subprocess.Popen(command, cwd=SOURCE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       text=True, encoding='utf-8', errors='replace')
-            for line in process.stdout:
-                print(line, end='')
-            if process.wait():
-                raise RuntimeError(f'{label} failed (exit code {process.returncode}). See the log.')
-
-        self.start('command', label, work)
+    def restore_template(self):
+        if messagebox.askyesno(APP_NAME, self.t('q_restore'), parent=self.root):
+            TEMPLATES.mkdir(parents=True, exist_ok=True)
+            if TEMPLATES.resolve() != BUNDLED_TEMPLATES.resolve():
+                shutil.copy2(BUNDLED_TEMPLATES / TEMPLATE_NAME, TEMPLATES / TEMPLATE_NAME)
+            self.set_status('restored')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dev', action='store_true', help='Start in developer mode')
-    args = parser.parse_args()
     if os.name == 'nt':
         try:  # Sharp text on high-DPI Windows screens.
             import ctypes
@@ -991,7 +939,7 @@ def main():
         except Exception:
             pass
     root = tk.Tk()
-    App(root, dev=args.dev)
+    App(root)
     root.mainloop()
 
 

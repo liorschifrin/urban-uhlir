@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="cs">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Urban Uhlíř Product Search</title>
+  <title>Urban Uhlíř – Hledání produktů</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <link rel="stylesheet" href="taskpane.css">
   <script type="module" src="taskpane.js"></script>
@@ -11,14 +11,24 @@
 <body>
   <header>
     <input id="q" type="search" autocomplete="off" spellcheck="false"
-           placeholder="Search name or code…" aria-label="Search products"
+           placeholder="Hledat název nebo kód…" aria-label="Hledat produkty"
            aria-controls="results" aria-autocomplete="list">
-    <div class="target" id="target">Loading…</div>
+    <div class="target" id="target">Načítám…</div>
   </header>
 
   <div id="status" class="status" role="status"></div>
-  <ul id="results" class="results" role="listbox" aria-label="Products found"></ul>
+  <ul id="results" class="results" role="listbox" aria-label="Nalezené produkty"></ul>
 
-  <footer>Click a product, or use ↑ ↓ and Enter, to insert it · Esc clears</footer>
+  <section id="settings" class="settings" hidden>
+    <label><span id="lblLang">Jazyk</span><select id="lang"></select></label>
+    <label><span id="lblCatalog">List s ceníkem</span><input id="catalogSheet" type="text" spellcheck="false" autocomplete="off"></label>
+    <label><span id="lblOrder">List s kalkulací</span><input id="orderSheet" type="text" spellcheck="false" autocomplete="off"></label>
+    <div class="save"><button id="saveSettings" type="button">Uložit</button><span id="settingsNote" role="status"></span></div>
+  </section>
+
+  <footer>
+    <span id="hint">Klikněte na produkt, nebo ↑ ↓ a Enter · Esc smaže hledání</span>
+    <button id="gear" type="button" aria-expanded="false" aria-controls="settings" title="Nastavení">⚙</button>
+  </footer>
 </body>
 </html>
