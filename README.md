@@ -72,7 +72,7 @@ Where the app keeps things:
 | Created workbooks | `output/` | `Documents/Urban Uhlir/output` |
 | Login (`.env`), language and chosen template (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
 
-The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates are copied over the user's same-named ones once. Templates the user added are never touched. Advanced → Restore the original templates does the same copy on request.
+The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates replace the user's same-named ones once. A template replaced this way is first moved to `Templates/Previous versions`, so nothing is lost. Templates the user added are never touched. Advanced → Restore the original templates does the same on request.
 
 On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
 

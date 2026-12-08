@@ -39,6 +39,7 @@ DATA = Path.home() / 'Documents' / 'Urban Uhlir' if FROZEN else SOURCE
 TEMPLATES = DATA / 'Templates' if FROZEN else SOURCE / 'excel'
 BUNDLED_TEMPLATES = BUNDLE / 'excel'
 TEMPLATE_NAME = 'Kalkulace.xlsx'      # The template selected at first.
+PREVIOUS_TEMPLATES = 'Previous versions'   # Subfolder for templates the app replaced.
 TEMPLATES_VERSION = 2                 # Raise when the shipped templates change: users then get the new ones.
 ICON = BUNDLE / 'addin' / 'web' / 'assets' / 'icon-128.png'
 SETTINGS_FILE = DATA / 'settings.json'
@@ -165,9 +166,11 @@ TEXT = {
                      '(now shown in Finder) into the folder\n{folder}\n\nIf the “{name}” folder does not exist, '
                      'create it. Then quit Excel and open it again.'),
     'q_restore': ('Nahradit šablony dodané s aplikací ({name}) jejich původní verzí?\n\n'
-                  'Vaše úpravy těchto šablon se ztratí. Šablony, které jste přidali, zůstanou.',
+                  'Upravené verze se přesunou do složky „Previous versions“ ve složce se šablonami. '
+                  'Šablony, které jste přidali, zůstanou.',
                   'Replace the templates that came with the app ({name}) with their original versions?\n\n'
-                  'Your changes to those templates will be lost. Templates you added are kept.'),
+                  'Changed versions are moved to the “Previous versions” folder inside the templates folder. '
+                  'Templates you added are kept.'),
     'restored': ('Původní šablony jsou obnoveny.', 'The original templates were restored.'),
 
     # menu
@@ -317,7 +320,8 @@ def install_templates(replace=False):
     """Packaged app: copy the shipped templates into the user's templates folder.
 
     A template the user already has is kept, except once after an update that
-    ships new templates (TEMPLATES_VERSION), or when replace is True.
+    ships new templates (TEMPLATES_VERSION), or when replace is True. A template
+    that gets replaced is never lost: it is first moved to "Previous versions".
     """
     if TEMPLATES.resolve() == BUNDLED_TEMPLATES.resolve():
         return
@@ -325,7 +329,16 @@ def install_templates(replace=False):
     TEMPLATES.mkdir(parents=True, exist_ok=True)
     for template in BUNDLED_TEMPLATES.glob('*.xlsx'):
         target = TEMPLATES / template.name
-        if replace or updated or not target.exists():
+        if not target.exists():
+            shutil.copy2(template, target)
+        elif (replace or updated) and target.read_bytes() != template.read_bytes():
+            previous = TEMPLATES / PREVIOUS_TEMPLATES
+            previous.mkdir(exist_ok=True)
+            kept, number = previous / f'{target.stem} {datetime.now():%Y-%m-%d %H.%M.%S}{target.suffix}', 2
+            while kept.exists():   # Two replacements in the same second.
+                kept = kept.with_name(f'{kept.stem.split(" (")[0]} ({number}){kept.suffix}')
+                number += 1
+            shutil.move(target, kept)
             shutil.copy2(template, target)
     if updated:
         save_settings(templates_version=TEMPLATES_VERSION)
