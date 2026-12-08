@@ -118,6 +118,8 @@ class AppHelperTests(unittest.TestCase):
 
 
 @unittest.skipIf(app is None, 'tkinter is not available')
+@unittest.skipIf(os.environ.get('CI') and os.name == 'nt',
+                 "on GitHub's Windows runner these tests never finish (they pass on a Mac, locally and on the runner)")
 class WindowTests(unittest.TestCase):
     """The window itself (needs a display)."""
 
