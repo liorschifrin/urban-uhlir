@@ -179,7 +179,7 @@ async function pick(it) {
   }
   busy = true;
   try {
-    const expected = { row: target.row, filled: target.filled };
+    const expected = { row: target.row, filled: target.filled, sheetName: target.sheetName };
     const res = await wb.writeProducts([it], (p) => ({ code: codeCellValue(p.code), name: nameCellValue(p.name) }), true, expected);
     if (res.changed) {
       busy = false;
@@ -268,10 +268,16 @@ function changeLanguage() {
 
 // The tab names changed: watch and read the tabs now named.
 async function saveSettings() {
+  // Nothing may be inserted until the tabs now named have been read.
+  target = null;
+  targetError = null;
+  stale = true;
+  renderTarget();
   try {
     await wb.setSheetNames({ catalog: els.catalogSheet.value, order: els.orderSheet.value });
   } catch (e) {
     els.note.textContent = t('saveFailed', { error: errorText(e) });
+    await Promise.all([reloadCatalog(), refreshTarget()]);
     return;
   }
   const names = wb.getSheetNames();

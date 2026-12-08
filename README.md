@@ -16,8 +16,8 @@ There are no macros anywhere: the workbooks are plain `.xlsx` files and the sear
 | `download_categories.py` | Downloads Démos categories 2, 3 and 4 into one combined CSV |
 | `update_workbook.py` | Copies the template and fills its `produkty` tab from that CSV |
 | `excel_addin.py` | Installs the add-in for Excel, and makes workbooks open its panel |
-| `excel/Kalkulace.xlsx` | **The template**: the workbook with formulas and 20 sample products |
-| `excel/sample_products.csv` | The sample products the template holds |
+| `excel/*.xlsx` | **The templates**: `Kalkulace.xlsx` (empty) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items listed), each with formulas and 20 sample products |
+| `excel/sample_products.csv` | The sample products the templates hold |
 | `make_template.py` | Makes a template from any workbook (e.g. a filled one), with the sample products |
 | `addin/` | The Excel add-in: the search panel (see "Search panel") |
 | `build_app.py`, `.github/workflows/build-app.yml` | Package the app as a Mac `.app` and Windows `.exe` |
@@ -54,12 +54,12 @@ python app.py
 One window, three steps, and a **Language** switch (Czech is the default; the choice is remembered):
 
 1. **Price list from Démos.** Shows when the latest price list was downloaded and how many items it has. **Download new price list** signs in to demos24plus.com and downloads everything, showing a percentage and the elapsed time; the same button then reads **Stop download**. Stopping is immediate: a request already sent to Démos finishes in the background and everything downloaded so far is kept. The first download asks for the Démos login and saves it to `.env`; **Change…** changes it.
-2. **Excel workbook with the price list.** **Use price list** lists every complete download (newest first) plus **Download a new price list and use it**. **Create Excel workbook** fills a copy of the template and offers to open it. The last workbook created can be opened or shown in its folder.
+2. **Excel workbook with the price list.** **Template** chooses the workbook to start from: every `.xlsx` in the templates folder is listed, and **Add…** turns any kalkulace workbook into a template (see "Templates"). **Use price list** lists every complete download (newest first) plus **Download a new price list and use it**. **Create Excel workbook** fills a copy of the chosen template and offers to open it. The last workbook created can be opened or shown in its folder.
 3. **Product search in Excel.** **Install add-in** installs the search panel for Excel on this computer (once per computer; Excel must be restarted afterwards).
 
 The line at the bottom says what the app is doing; **Show details** opens the full log.
 
-The **Advanced** menu has: change the Démos login, open the Excel template, restore the original template, open the data folder, open the latest download's folder.
+The **Advanced** menu has: change the Démos login, open the selected template in Excel, open the templates folder, restore the original templates, open the data folder, open the latest download's folder.
 
 A download is *complete* when it finished and has products. If some categories could not be downloaded it is still offered, with a note, and the app asks before using it.
 
@@ -67,12 +67,12 @@ Where the app keeps things:
 
 | | Run from the repo | Packaged app |
 |---|---|---|
-| Template | `excel/` | `Documents/Urban Uhlir/Templates` |
+| Templates | `excel/` | `Documents/Urban Uhlir/Templates` |
 | Downloads (`Demos_recursive_*`) | repo folder | `Documents/Urban Uhlir` |
 | Created workbooks | `output/` | `Documents/Urban Uhlir/output` |
-| Login (`.env`), language (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
+| Login (`.env`), language and chosen template (`settings.json`), `known_too_big.json` | repo folder | `Documents/Urban Uhlir` |
 
-The packaged app ships with the template. On first launch it copies it into its Templates folder, where the user can change it (Advanced → Open the Excel template); it never overwrites that copy, so a changed template in a new release only reaches users who choose Advanced → Restore the original template.
+The packaged app ships with the templates in `excel/`. On first launch it copies them into its Templates folder, where the user can change them (Advanced → Open the selected template in Excel). After that it leaves them alone, with one exception: when a release ships changed templates, raise `TEMPLATES_VERSION` in `app.py` and the shipped templates are copied over the user's same-named ones once. Templates the user added are never touched. Advanced → Restore the original templates does the same copy on request.
 
 On a Mac with Homebrew Python, Tk is a separate install: `brew install python-tk@3.14` (use your Python version). The python.org installers for Mac and Windows include it.
 
@@ -108,16 +108,17 @@ To build locally instead: `python build_app.py` (output in `dist/`). It only bui
 
 The app is not code-signed, so the first launch needs one extra step:
 
-- **Mac:** right-click the app → **Open** → **Open**. macOS may also ask once to allow access to the Documents folder.
+- **Mac:** double-click the app, dismiss the warning, then System Settings → Privacy & Security → **Open Anyway** (macOS 15 and newer; on older versions right-click the app → **Open** → **Open**). macOS may also ask once to allow access to the Documents folder.
 - **Windows:** unzip, open the `Demos Katalog` folder and run `Demos Katalog.exe`. If SmartScreen appears, click **More info** → **Run anyway**.
 
-## The template
+## Templates
 
-`excel/Kalkulace.xlsx` is the workbook with its formulas and **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces all of them with the real price list.
+A template is a kalkulace workbook with its formulas and **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces all of them with the real price list. The app ships with `Kalkulace.xlsx` (empty order lines) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items already named in the order lines, to be matched to products with the search panel), and lists every `.xlsx` in the templates folder under **Template**; the choice is remembered.
 
-- **To change the layout or formulas:** edit the template in Excel and save it. Keep the tab names `produkty` and `nastavení`, the `produkty` column headings, and the **kód** and **popis** headings on `kalkulace` (see "How the search finds its data").
-- **From another workbook** (e.g. one filled with real data): `python make_template.py "filled.xlsx" "excel/Kalkulace.xlsx"`. It also accepts an old `.xlsm`; the macros are left out.
-- A workbook with more than 200 products is refused as a template, so a filled workbook can't be used by mistake.
+- **To change the layout or formulas:** Advanced → Open the selected template in Excel, edit and save it. Keep the tab names `produkty` and `nastavení`, the `produkty` column headings, and the **kód** and **popis** headings on `kalkulace` (see "How the search finds its data").
+- **To add a template:** **Add…** next to the template list, then pick any kalkulace workbook (`.xlsx`, or an old `.xlsm`). The app keeps a copy in the templates folder with its price list replaced by the sample products and without macros, so a filled workbook can be used; the original file is not changed. Everything else in it (layout, formulas, anything already typed into `kalkulace`) is kept. From the terminal: `python make_template.py "filled.xlsx" "excel/New name.xlsx"`.
+- A workbook copied into the templates folder by hand is listed too. One with more than 200 products is refused when creating a workbook, so a filled workbook can't be used by mistake; add it with **Add…** instead.
+- Created workbooks are named after their template: `<template name> <date time>.xlsx`.
 
 ## From the terminal
 
@@ -169,7 +170,7 @@ Two things to know about prices: products sold as "KOMPLET" sets have a unit pri
 By **tab name**, with no named ranges:
 
 - **Price list:** the tab named `produkty`. Row 1 is headings; products start in row 2 with the category in column A, code in D, name in E, price in I and unit in J.
-- **Order lines:** the tab named `kalkulace`. The panel looks for the heading cells **kód** and **popis** side by side (accents and capitals don't matter). The order lines are the rows below them whose next cell to the right (the list price) holds a formula; a row or two with a price typed over the formula doesn't end the table.
+- **Order lines:** the tab named `kalkulace`. The panel looks for the heading cells **kód** and **popis** side by side (accents and capitals don't matter). The order lines are the rows below them whose next cell to the right (the list price) holds a formula. A row there with an empty price cell is a section heading or a spacer: it is skipped and never written to, and three of them in a row end the table. A price typed over the formula keeps its row an order line. If the headings appear more than once, the table with the most order lines is used.
 
 Both tab names can be changed under ⚙ in the panel (**Price list tab**, **Order tab**). The names are saved in that workbook. The app itself always needs `produkty` and `nastavení` in its template.
 
@@ -219,7 +220,7 @@ The panel is just static files, so any https host works and users only receive t
 
 - Panel: https://liorschifrin.github.io/urban-uhlir/taskpane.html
 - Manifest: https://liorschifrin.github.io/urban-uhlir/manifest.xml
-- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`. It is a way to try the panel without the app. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`. The page must only ever hold sample products, and the builder refuses anything else.
+- **Tester kit:** https://liorschifrin.github.io/urban-uhlir/ is a page of step-by-step instructions for Mac and Windows with a download of `test-kit.zip`: the manifest, a test workbook (the template's sample products, panel opens with the file), and `Install for Windows.cmd` / `Uninstall for Windows.cmd`. It is a way to try the panel without the app. `addin/scripts/make_test_kit.py` builds it; the instructions and Windows scripts are in `addin/kit/`. The page must only ever hold sample products: the builder refuses a template whose `produkty` tab differs in any cell from what `sample_products.csv` gives, and a test checks every template in `excel/` the same way, since the repository is public too.
 
 Changes to the panel reach users when the hosted files change (Excel may cache the panel until it is restarted). Users need an internet connection for the panel. Publishing needs **Settings → Pages → Source: GitHub Actions** once; **Actions → Publish add-in → Run workflow** publishes by hand.
 

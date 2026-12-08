@@ -1,6 +1,10 @@
 """Offline checks for the desktop app's data helpers (no window is opened)."""
+import csv as csv_module
+import gc
 import json
+import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -65,12 +69,24 @@ class AppHelperTests(unittest.TestCase):
             app.save_login('user', 'p@ss "word"')
             self.assertEqual(app.read_login(), ('user', 'p@ss "word"'))
 
-    def test_shipped_template_installed_once_without_overwriting(self):
-        with patch.object(app, 'TEMPLATES', self.root / 'Templates'):
-            installed = app.install_template()
-            self.assertEqual(installed.read_bytes(), (app.BUNDLED_TEMPLATES / app.TEMPLATE_NAME).read_bytes())
+    def test_shipped_templates_are_installed_and_only_replaced_by_an_update(self):
+        with patch.object(app, 'TEMPLATES', self.root / 'Templates'), \
+             patch.object(app, 'SETTINGS_FILE', self.root / 'settings.json'):
+            app.install_templates()
+            shipped = sorted(p.name for p in app.BUNDLED_TEMPLATES.glob('*.xlsx'))
+            self.assertEqual(shipped, ['Kalkulace - Kitchen.xlsx', 'Kalkulace.xlsx'])
+            self.assertEqual(sorted(p.name for p in app.list_templates()), shipped)
+            installed = app.TEMPLATES / app.TEMPLATE_NAME
+            original = installed.read_bytes()
             installed.write_bytes(b'changed by the user')
-            self.assertEqual(app.install_template().read_bytes(), b'changed by the user')
+            app.install_templates()                              # same app: the user's change is kept
+            self.assertEqual(installed.read_bytes(), b'changed by the user')
+            with patch.object(app, 'TEMPLATES_VERSION', app.TEMPLATES_VERSION + 1):
+                app.install_templates()                          # an update with new templates replaces it
+            self.assertEqual(installed.read_bytes(), original)
+            installed.write_bytes(b'changed again')
+            app.install_templates(replace=True)                  # "Restore the original templates"
+            self.assertEqual(installed.read_bytes(), original)
 
     def test_every_text_has_both_languages_with_the_same_placeholders(self):
         for key, (czech, english) in app.TEXT.items():
@@ -103,7 +119,7 @@ class WindowTests(unittest.TestCase):
             self.root = app.tk.Tk()
         except app.tk.TclError as error:
             self.skipTest(f'no display: {error}')
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.close_window)
         self.data = Path(tempfile.mkdtemp())
         for name, value in (('DATA', self.data), ('TEMPLATES', self.data / 'Templates'),
                             ('SETTINGS_FILE', self.data / 'settings.json'), ('ENV_FILE', self.data / '.env')):
@@ -117,6 +133,32 @@ class WindowTests(unittest.TestCase):
         self.new = make_run(self.data, '20261015T100000000000Z', rows=52268, failures=[{}])
         make_run(self.data, '20261020T100000000000Z', rows=40, interrupted=True)   # stopped: never offered
         self.window = app.App(self.root)
+        # Let Tk show the window now: one destroyed before it was ever shown crashes Tk 9 on a Mac
+        # when a later test processes events.
+        self.root.update()
+
+    def close_window(self):
+        """Tk objects must be destroyed and freed on this thread, with no worker thread left running:
+        freed from another thread, or by a later test, Tk aborts the whole test run."""
+        window = getattr(self, 'window', None)
+        if window is not None and window.worker is not None:
+            window.worker.join(10)
+        self.root.update()
+        self.root.destroy()
+        self.window = self.root = window = None
+        gc.collect()
+
+    def test_a_failing_follow_up_does_not_stop_the_window(self):
+        def broken(result):
+            raise OSError('nothing is registered to open this file')
+
+        with patch.object(app.messagebox, 'showerror') as showerror:
+            self.window.start('build', lambda: 1, broken)
+            self.wait_until_idle()
+        showerror.assert_called_once()
+        self.window.start('build', lambda: 2, lambda result: self.window.set_status('done'))
+        self.wait_until_idle()                                  # a later task still reports back
+        self.assertEqual(self.window.status.cget('text'), 'Hotovo.')
 
     def test_czech_by_default_and_choices_are_the_complete_downloads(self):
         labels = list(self.window.source_box['values'])
@@ -151,12 +193,7 @@ class WindowTests(unittest.TestCase):
         self.window.source_chosen()
         with patch.object(app.messagebox, 'askyesno', return_value=False):
             self.window.create_excel()
-            for _ in range(200):               # Wait for the worker thread, pumping the window.
-                self.window.pump()
-                self.root.update()
-                if not self.window.busy:
-                    break
-                time.sleep(0.05)
+            self.wait_until_idle()
         workbook = app.newest_workbook(self.data)
         self.assertIsNotNone(workbook)
         self.assertEqual(workbook.suffix, '.xlsx')
@@ -166,6 +203,74 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(any('vbaProject' in name for name in names))
         self.assertIn(workbook.name, self.window.status.cget('text'))
         self.assertIn(workbook.name, self.window.workbook_info.cget('text'))
+
+    def wait_until_idle(self):
+        """Let the window's own timer collect the worker thread's result."""
+        for _ in range(600):
+            self.root.update()
+            if not self.window.busy and not self.window.worker.is_alive() and self.window.messages.empty():
+                return
+            time.sleep(0.02)
+        self.fail('the task did not finish')
+
+    def test_template_can_be_chosen_and_is_remembered(self):
+        self.assertEqual(list(self.window.template_box['values']), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME])
+        shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, app.TEMPLATES / 'Kuchyně.xlsx')
+        (app.TEMPLATES / '~$Kuchyně.xlsx').write_bytes(b'lock file')      # Excel's lock file: not a template
+        self.window.refresh()
+        self.assertEqual(list(self.window.template_box['values']), ['Kalkulace - Kitchen.xlsx', app.TEMPLATE_NAME, 'Kuchyně.xlsx'])
+        self.window.template_box.set('Kuchyně.xlsx')
+        self.window.template_chosen()
+        self.assertEqual(self.window.template, app.TEMPLATES / 'Kuchyně.xlsx')
+        self.assertEqual(app.App(app.tk.Toplevel(self.root)).template_name, 'Kuchyně.xlsx')
+        (app.TEMPLATES / 'Kuchyně.xlsx').unlink()                          # deleted: back to the original
+        self.window.refresh()
+        self.assertEqual(self.window.template_name, app.TEMPLATE_NAME)
+
+    def test_workbook_is_created_from_the_chosen_template(self):
+        shutil.copy2(app.TEMPLATES / app.TEMPLATE_NAME, app.TEMPLATES / 'Kuchyně.xlsx')
+        (self.new / 'combined.csv').write_bytes((app.BUNDLED_TEMPLATES / 'sample_products.csv').read_bytes())
+        self.window.select_template('Kuchyně.xlsx')
+        with patch.object(app.messagebox, 'askyesno', return_value=True), patch.object(app, 'open_path'):
+            self.window.create_excel()
+            self.wait_until_idle()
+        self.assertTrue(app.newest_workbook(self.data).name.startswith('Kuchyně 20'))
+
+    def test_add_template_from_a_filled_workbook(self):
+        filled = self.data / 'Zakázka Novák.xlsx'
+        csv = self.data / 'many.csv'
+        with (app.BUNDLED_TEMPLATES / 'sample_products.csv').open(encoding='utf-8-sig', newline='') as handle:
+            header, first = list(csv_module.reader(handle))[:2]
+        with csv.open('w', encoding='utf-8-sig', newline='') as handle:
+            csv_module.writer(handle).writerows(
+                [header, *([*first[:3], str(100000 + n), f'Produkt {n}', *first[5:]] for n in range(250))])
+        with patch.object(app.update_workbook, 'TEMPLATE_MAX_PRODUCTS', 10 ** 6):
+            app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
+        self.assertEqual(app.check_template(filled), 250)                  # too many products for a template
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
+            self.window.add_template()
+            self.wait_until_idle()
+        added = app.TEMPLATES / 'Zakázka Novák.xlsx'
+        self.assertEqual(self.window.template, added)
+        self.assertEqual(app.check_template(added), 20)                    # now the sample products
+        with ZipFile(added) as book:
+            self.assertFalse([name for name in book.namelist() if 'webextension' in name])
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
+            self.window.add_template()                                     # same name again: kept apart
+            self.wait_until_idle()
+        self.assertEqual(self.window.template_name, 'Zakázka Novák (2).xlsx')
+
+    def test_a_file_that_is_not_a_kalkulace_workbook_is_refused(self):
+        other = self.data / 'notes.xlsx'
+        with ZipFile(other, 'w') as book:
+            book.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/'
+                          '2006/main"><sheets><sheet name="List1" sheetId="1"/></sheets></workbook>')
+        with patch.object(app.filedialog, 'askopenfilename', return_value=str(other)), \
+             patch.object(app.messagebox, 'showerror') as showerror:
+            self.window.add_template()
+        showerror.assert_called_once()
+        self.assertIn('„produkty“', showerror.call_args[0][1])
+        self.assertEqual(len(self.window.template_box['values']), 2)
 
     def test_details_are_hidden_until_asked_for(self):
         self.assertFalse(self.window.log_frame.winfo_manager())
