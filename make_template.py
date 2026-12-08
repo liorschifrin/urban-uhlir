@@ -58,26 +58,6 @@ def clear_formula_results(xml):
     return FORMULA_RESULT.sub(r'\1', xml)
 
 
-SHARED_CELL = re.compile(r'(<c\b[^>]*\bt="s"[^>]*>(?:(?!</c>).)*?<v>)(\d+)(</v>)', re.S)
-
-
-def prune_shared_strings(parts):
-    """Drop shared strings no worksheet uses and renumber the cells that remain."""
-    used = sorted({int(m[2]) for name, xml in parts.items() if name.startswith('xl/worksheets/')
-                   for m in SHARED_CELL.finditer(xml)})
-    new_index = {old: new for new, old in enumerate(used)}
-    for name, xml in parts.items():
-        if name.startswith('xl/worksheets/'):
-            parts[name] = SHARED_CELL.sub(lambda m: f'{m[1]}{new_index[int(m[2])]}{m[3]}', xml)
-    table = parts['xl/sharedStrings.xml']
-    start = table.index('>', table.index('<sst')) + 1
-    items = re.findall(r'<si\b[^>]*?(?:/>|>.*?</si>)', table, re.S)
-    header = re.sub(r'\s(?:count|uniqueCount)="\d+"', '', table[:start])
-    header = header.replace('<sst', f'<sst count="{len(used)}" uniqueCount="{len(used)}"', 1)
-    parts['xl/sharedStrings.xml'] = header + ''.join(items[i] for i in used) + '</sst>'
-    return len(items) - len(used)
-
-
 def tidy_workbook_xml(xml):
     """Drop what a template shouldn't carry: the folder it was saved in and the
     ProductEntry name the old macro used (the add-in finds the rows by their header)."""
@@ -111,7 +91,7 @@ def empty_copy(source, destination):
         # Cached results such as the product count are stale until Excel recalculates.
         parts['xl/workbook.xml'] = tidy_workbook_xml(
             wb.recalculate_on_open(original.read('xl/workbook.xml').decode('utf-8')))
-        removed = prune_shared_strings(parts) if 'xl/sharedStrings.xml' in parts else 0
+        removed = wb.prune_shared_strings(parts) if 'xl/sharedStrings.xml' in parts else 0
         for xml in parts.values():
             ET.fromstring(xml)  # Catch malformed XML before saving the copy.
 

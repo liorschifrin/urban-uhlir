@@ -408,15 +408,23 @@ class TemplateTests(unittest.TestCase):
                                   '<c r="C4"><f t="shared" si="1"/></c><c r="D4" t="str"><f>A4</f></c>'
                                   '<c r="E4"><f t="shared" ref="E4:E9" si="2">D4*2</f></c></row>')
 
-    def test_filled_workbook_is_rejected_as_template(self):
+    def test_a_filled_workbook_works_as_a_template_and_its_old_price_list_is_left_out(self):
         folder = Path(tempfile.mkdtemp())
-        filled, source = folder / 'filled.xlsm', folder / 'combined.csv'
+        filled, source, output = folder / 'filled.xlsm', folder / 'combined.csv', folder / 'out.xlsx'
         make_filled_workbook(filled)
         with source.open('w', encoding='utf-8-sig', newline='') as handle:
-            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', *['1'] * 12]])
-        with patch.object(app, 'TEMPLATE_MAX_PRODUCTS', 0), \
-             self.assertRaisesRegex(RuntimeError, 'looks like a filled workbook'):
-            app.update_workbook(filled, source, folder / 'out.xlsx')
+            csv.writer(handle).writerows([['Category', *HEADERS], ['Category 2', '1', 'G', '5', 'Real', *[''] * 8]])
+        count = app.update_workbook(filled, source, output)[0]
+        self.assertEqual(count, 1)
+        with ZipFile(output) as book:
+            catalog = cells(book, 'xl/worksheets/sheet1.xml')
+            settings = cells(book, 'xl/worksheets/sheet2.xml')
+            strings = app.shared_strings(book)
+        self.assertEqual(catalog['E2'], 'Real')
+        self.assertNotIn('Old product', catalog.values())
+        self.assertEqual(strings, ['Vše', 'Kept elsewhere'])              # the old product's text is gone...
+        self.assertEqual((settings['A2'], settings['B4']), ('Vše', 'Kept elsewhere'))   # ...other sheets still read theirs
+        self.assertEqual((catalog['O2'], catalog['P3'], catalog['P1']), ('Status', '7', 'formula'))
 
 
 if __name__ == '__main__':

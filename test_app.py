@@ -151,8 +151,6 @@ class AppHelperTests(unittest.TestCase):
     def test_known_errors_are_explained(self):
         self.assertEqual(app.error_key(RuntimeError('Login was not confirmed. Check credentials.')), 'e_login')
         self.assertEqual(app.error_key(ConnectionError('no route')), 'e_network')
-        self.assertEqual(app.error_key(RuntimeError("it looks like a filled workbook rather than a template")),
-                         'e_template_filled')
         self.assertIsNone(app.error_key(ValueError('something else')))
 
 
@@ -295,9 +293,8 @@ class WindowTests(unittest.TestCase):
         with csv.open('w', encoding='utf-8-sig', newline='') as handle:
             csv_module.writer(handle).writerows(
                 [header, *([*first[:3], str(100000 + n), f'Produkt {n}', *first[5:]] for n in range(250))])
-        with patch.object(app.update_workbook, 'TEMPLATE_MAX_PRODUCTS', 10 ** 6):
-            app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
-        self.assertEqual(app.check_template(filled), 250)                  # too many products for a template
+        app.update_workbook.update_workbook(app.TEMPLATES / app.TEMPLATE_NAME, csv, filled)
+        self.assertEqual(app.check_template(filled), 250)
         with patch.object(app.filedialog, 'askopenfilename', return_value=str(filled)):
             self.window.add_template()
             self.wait_until_idle()

@@ -113,11 +113,11 @@ The app is not code-signed, so the first launch needs one extra step:
 
 ## Templates
 
-A template is a kalkulace workbook with its formulas and **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces all of them with the real price list. The app ships with `Kalkulace.xlsx` (empty order lines) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items already named in the order lines, to be matched to products with the search panel), and lists every `.xlsx` in the templates folder under **Template**; the choice is remembered.
+A template is a kalkulace workbook with its formulas. The shipped ones hold **20 sample products** in `produkty` (names start with "UKÁZKA", codes 9900xx). Creating a workbook replaces whatever products the template holds with the real price list. The app ships with `Kalkulace.xlsx` (empty order lines) and `Kalkulace - Kitchen.xlsx` (the usual kitchen items already named in the order lines, to be matched to products with the search panel), and lists every `.xlsx` in the templates folder under **Template**; the choice is remembered.
 
 - **To change the layout or formulas:** Advanced → Open the selected template in Excel, edit and save it. Keep the tab names `produkty` and `nastavení`, the `produkty` column headings, and the **kód** and **popis** headings on `kalkulace` (see "How the search finds its data").
 - **To add a template:** **Add…** next to the template list, then pick any kalkulace workbook (`.xlsx`, or an old `.xlsm`). The app keeps a copy in the templates folder with its price list replaced by the sample products, without macros and without the results Excel stored for formulas (Excel works them out again on opening), so a filled workbook can be used; the original file is not changed. Everything else in it (layout, formulas, anything already typed into `kalkulace`) is kept. From the terminal: `python make_template.py "filled.xlsx" "excel/New name.xlsx"`.
-- A workbook copied into the templates folder by hand is listed too. One with more than 200 products is refused when creating a workbook, so a filled workbook can't be used by mistake; add it with **Add…** instead.
+- A workbook copied into the templates folder by hand is listed too, and is used as it is. It may even hold a whole price list: creating a workbook only ever copies the template, replaces the price list in the copy, and leaves the old list's texts out of it.
 - Created workbooks are named after their template: `<template name> <date time>.xlsx`.
 
 ## From the terminal

@@ -130,6 +130,7 @@ TEXT = {
     'p_combining': ('Spojuji stažené soubory', 'Combining the downloaded files'),
     'p_reading': ('Čtu ceník', 'Reading the price list'),
     'p_filling': ('Vyplňuji list produkty', 'Filling the produkty tab'),
+    'p_tidying': ('Odstraňuji starý ceník ze šablony', 'Removing the old price list from the template'),
     'p_saving': ('Ukládám soubor', 'Saving the workbook'),
 
     # dialogs
@@ -192,10 +193,6 @@ TEXT = {
                 'Signing in to Démos failed. Check the username and password.'),
     'e_network': ('Nepodařilo se připojit k Démosu. Zkontrolujte připojení k internetu a zkuste to znovu.',
                   'Could not connect to Démos. Check the internet connection and try again.'),
-    'e_template_filled': ('Vybraná šablona obsahuje celý ceník místo několika ukázkových produktů. '
-                          'Přidejte ji znovu tlačítkem Přidat… vedle seznamu šablon, nebo vyberte jinou šablonu.',
-                          'The selected template holds a whole price list instead of a few sample products. '
-                          'Add it again with the Add… button next to the template list, or choose another template.'),
     'e_template_missing': ('Vybraná šablona nebyla nalezena. Vyberte jinou, nebo použijte '
                            'Pokročilé → Obnovit původní šablonu.',
                            'The selected template was not found. Choose another one, or use '
@@ -214,6 +211,7 @@ PROGRESS = {
     'Combining the downloaded files': 'p_combining',
     'Reading the CSV': 'p_reading',
     'Filling the produkty tab': 'p_filling',
+    'Tidying up': 'p_tidying',
     'Saving the workbook': 'p_saving',
 }
 
@@ -442,8 +440,6 @@ def error_key(error):
         return 'e_login'
     if kind.__module__.split('.')[0] in ('requests', 'urllib3', 'socket') or isinstance(error, (ConnectionError, TimeoutError)):
         return 'e_network'
-    if 'looks like a filled workbook' in text:
-        return 'e_template_filled'
     if isinstance(error, FileNotFoundError) and str(TEMPLATES) in text:
         return 'e_template_missing'
     return None
